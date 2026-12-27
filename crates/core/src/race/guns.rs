@@ -10,7 +10,7 @@ use deadrally_gamedata::handling::Guns;
 use crate::campaign::Rand;
 use crate::trig::{cos, sin};
 
-use super::buffer::{Buffer, STRIDE};
+use super::buffer::Buffer;
 use super::driving::{Car, RADIANS};
 use super::pedestrians::Pedestrians;
 use super::raster::{ftol, nearest};
@@ -185,10 +185,11 @@ fn loudness(cars: &[Car], from: usize, player: usize, loudest: i32) -> Option<u3
 
 /// An 8x8 picture at (`x`, `y`) on the track, drawn where the view shows it whole.
 fn put(buffer: &mut Buffer, picture: &[u8], [x, y]: [i32; 2], camera: (i32, i32), left: i32) {
+    let layout = buffer.layout();
     let column = x - camera.0 + left;
     let row = y - camera.1;
-    if column >= 0 && column + SIDE < 320 && row >= 0 && row + SIDE < 200 {
-        let at = i64::from(row) * STRIDE as i64 + i64::from(column) + 0x60;
+    if layout.shows(column, row, SIDE) {
+        let at = layout.at(column, row);
         buffer.draw(picture, SIDE as usize, SIDE as usize, at);
     }
 }

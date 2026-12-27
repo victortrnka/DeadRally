@@ -7,13 +7,13 @@
 
 use deadrally_gamedata::race::{MAX_TRIANGLES, Scene, SceneObject, SceneTexture, SceneTriangle};
 
-use super::buffer::{Buffer, LEFT, STRIDE};
+use super::buffer::{Buffer, HEIGHT};
 use super::raster;
 
 /// The view's half height, which the scene's perspective centres on, and its height; its
 /// width and half width change as the status bar slides (0x445010, 0x445014).
 const HALF_HEIGHT: i32 = 100;
-const VIEW_HEIGHT: i32 = 200;
+const VIEW_HEIGHT: i32 = HEIGHT as i32;
 /// The kinds of triangles beyond plain colours: shaded by the corners' places (0x80), darkened
 /// to black through one of three tables the original leaves all 0 (0x81 to 0x83), and shaded
 /// by the corners' light (0x8A).
@@ -191,16 +191,18 @@ fn project(at: i32, depth: i32, middle: i32) -> i32 {
 /// `draw3dTexture` (0x43B2F0): a picture's rows at (`x`, `y`) of the view, its 0 bytes left
 /// out; rows above the buffer skipped, and the picture stopped past its end.
 fn draw_picture(buffer: &mut Buffer, pixels: &[u8], (x, y): (i32, i32), picture: &SceneTexture) {
-    let mut at = i64::from(y) * STRIDE as i64 + i64::from(x) + LEFT as i64;
+    let layout = buffer.layout();
+    let stride = layout.stride as i64;
+    let mut at = layout.at(x, y);
     let mut from = i64::from(picture.offset);
     let width = i64::from(picture.width);
     for _ in 0..picture.height {
-        if at > (VIEW_HEIGHT as i64) * STRIDE as i64 {
+        if at > i64::from(VIEW_HEIGHT) * stride {
             return;
         }
         if at < 0 {
             from += width;
-            at += STRIDE as i64;
+            at += stride;
             continue;
         }
         for column in 0..width.max(0) {
@@ -214,7 +216,7 @@ fn draw_picture(buffer: &mut Buffer, pixels: &[u8], (x, y): (i32, i32), picture:
             }
         }
         from += width.max(0);
-        at += width.max(0) + STRIDE as i64 - width;
+        at += width.max(0) + stride - width;
     }
 }
 

@@ -19,13 +19,14 @@ DeadRally contains no game data. You need your own copy of the game: *Death Rall
 
 ### Options
 
-The 2009 version's command-line options work as they did:
+The 2009 version's command-line options work as they did, and DeadRally adds a few:
 
 | Option | What it does |
 |---|---|
 | `-window` | starts in a window instead of fullscreen; Alt+Enter switches at any time |
 | `-smooth` | smooths the race and the animations when they are scaled up; F12 switches at any time |
 | `-nogl` | the original's software picture: 640x480, the race doubled, shown at a whole scale |
+| `-wide` | DeadRally's: races as wide as the screen, see [Widescreen races](#widescreen-races) |
 | `--data <dir>` | the game's folder, for this start only |
 | `-novsync` | does not wait for the screen's refresh (for measuring) |
 
@@ -37,7 +38,17 @@ window = true
 smooth = true
 nogl = false
 vsync = true
+wide = false
 ```
+
+### Widescreen races
+
+With `-wide` (or `wide = true` in `config.toml`) a race fills the screen: 384 of the original's pixels across on a 16:10 screen and 424 on 16:9, instead of 320, up to 21:9. The added columns show more of the track; nothing is stretched, and the status bar keeps its size and place. It is off unless you switch it on.
+
+- The race itself stays the same: the same driving, opponents, damage and money, only more of it in view.
+- A race takes the shape the screen or the window has as it starts. A window resized during a race gets black bars until the next one.
+- The menus and the animations stay 4:3.
+- With `-nogl` it does nothing: that picture is the original's 640x480 window.
 
 ### Where DeadRally keeps its files
 

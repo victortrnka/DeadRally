@@ -435,6 +435,9 @@ pub(crate) struct Menu {
     saved_palette: deadrally_gamedata::image::Palette,
     /// The race under way.
     race: Option<crate::race::Race>,
+    /// The columns of the widescreen races that start from now on, `None` for the original's
+    /// (see [`crate::Game::set_wide_race`]).
+    pub(crate) wide_race: Option<u32>,
 }
 
 /// How a game starts: the seed of its random numbers, the saved games' files, the
@@ -518,6 +521,7 @@ impl Menu {
             ticks: 0,
             saved_palette: deadrally_gamedata::image::Palette::BLACK,
             race: None,
+            wide_race: None,
         }
     }
 
@@ -551,6 +555,12 @@ impl Menu {
     pub(crate) fn frame(&self) -> Frame<'_> {
         if let (State::Film { .. }, Some(film)) = (&self.state, &self.film) {
             return film.frame();
+        }
+        // The race's screen is its own from its first tick: until then the preview stands.
+        if let (State::Race { ticks: 1.. }, Some(race)) = (&self.state, &self.race)
+            && let Some(frame) = race.wide_frame(self.palette.shown())
+        {
+            return frame;
         }
         Frame {
             width: WIDTH as u32,

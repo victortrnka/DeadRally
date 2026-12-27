@@ -1,6 +1,10 @@
 //! The race (spec M4): `startRace` (0x415710) from its load to its end. The race draws into
 //! a buffer of rows 512 bytes apart ([`buffer`]), which the window shows doubled from row 40;
 //! the track's view is 256 wide right of the HUD's 64.
+//!
+//! A widescreen race (DeadRally's, [`Setup::wide`]) only shows more: the same view with columns
+//! added, as a picture of its own size. What the original ties to its 4:3 view (the fires' and
+//! the flames' pictures) stays tied to that view, so the race's state is the same either way.
 
 mod ai;
 mod buffer;
@@ -31,19 +35,22 @@ use deadrally_gamedata::sound;
 use deadrally_gamedata::text::HelpTexts;
 use deadrally_gamedata::xm::Bank;
 
+use crate::Frame;
 use crate::audio::Sound;
 use crate::campaign::Rand;
 use crate::keys::Keys;
 use crate::trig::{cos, sin};
 
-use self::buffer::{Buffer, LEFT, STRIDE};
+use self::buffer::{Buffer, Layout};
 use self::driving::Car;
 use self::raster::ftol;
 
-/// The race buffer's shown size, and the window rows it is doubled into from.
-pub(crate) const VIEW_WIDTH: usize = 320;
-pub(crate) const VIEW_HEIGHT: usize = 200;
-pub(crate) const WINDOW_TOP: usize = 40;
+/// The race buffer's shown size in the original, and the window rows it is doubled into from.
+const VIEW_WIDTH: usize = buffer::WIDTH;
+const VIEW_HEIGHT: usize = buffer::HEIGHT;
+const WINDOW_TOP: usize = 40;
+/// A widescreen race's pixels are the original's on a 4:3 screen, 320x200 of them: 5:6.
+const PIXEL_ASPECT: (u32, u32) = (5, 6);
 /// The HUD's width once slid in (`leftMenuInRaceWidth` 0x456AA0), and the track's view right
 /// of it (`raceEffectiveWidth` 256 from `initRaceValues` 0x409AB9, `raceEffectiveHeight` 200
 /// and its half 100). The status bar sliding away (TAB) widens the view to 320.
@@ -176,7 +183,7 @@ pub(crate) struct Race {
     buffer: Buffer,
     /// The race's palette (0x4A9BA0): the track's with the cars' ramps.
     palette: Palette,
-    /// The palette and the 320x200 screen as shown.
+    /// The palette and the screen (320x200, or a widescreen race's) as shown.
     shown: Palette,
     screen: Vec<u8>,
     stage: Stage,
@@ -221,10 +228,15 @@ pub(crate) struct Race {
     rocket_ticks: i32,
     /// The view's lead ahead of the player's car.
     lead: Lead,
-    /// The view's corner on the track for the frame being drawn (0x456ABC, 0x456AC0), and its
-    /// width (0x445010), 256 right of the HUD and up to 320 with the status bar slid away.
-    view: (usize, usize),
+    /// The original's view's corner on the track for the frame being drawn (0x456ABC,
+    /// 0x456AC0), and its width (0x445010), 256 right of the HUD and up to 320 with the status
+    /// bar slid away.
+    view: (i32, i32),
     view_width: i32,
+    /// Whether the race is a widescreen one, shown as a picture of its own; its columns are the
+    /// buffer's layout's. And its view's corner on the track, the original's when no wider.
+    wide: bool,
+    wide_view: (i32, i32),
     /// The smoke puffs' pictures (`SMOKE.BPK`).
     smoke: Vec<u8>,
     power_ups: power_ups::PowerUps,
@@ -366,6 +378,8 @@ pub(crate) struct Setup {
     /// DeadRally's race record over the race's laps for the player's car, which a whole race
     /// faster than it calls; none as the Windows version.
     pub(crate) race_record: Option<[i32; 3]>,
+    /// The columns of a widescreen race (DeadRally's); none as the original's 320.
+    pub(crate) wide: Option<u32>,
     /// What the last race left in the original's globals.
     pub(crate) session: Session,
 }
@@ -588,6 +602,7 @@ impl Race {
             lap_record,
             last_lap_timed,
             race_record,
+            wide,
             session,
         } = setup;
         let mut track = Track::load(&archives.tracks[number], number)?;
@@ -681,6 +696,11 @@ impl Race {
         let player_tough = is_tough(&drivers[player]);
         let mut palette = track.palette.clone();
         car_ramps(&mut palette, &drivers, spare_ramps);
+        // Never wider than the track's picture, which the view must not leave.
+        let layout = wide.map_or(Layout::ORIGINAL, |columns| {
+            let columns = columns.min(track.info.width) as usize & !3;
+            Layout::new(columns.max(VIEW_WIDTH))
+        });
         let mut race = Race {
             track,
             drivers,
@@ -693,11 +713,11 @@ impl Race {
             shade,
             scene,
             number,
-            buffer: Buffer::default(),
+            buffer: Buffer::new(layout),
             palette,
             // `setCircuitPalette` (0x4049F0) blacks every entry out before the loop starts.
             shown: Palette::BLACK,
-            screen: vec![0; VIEW_WIDTH * VIEW_HEIGHT],
+            screen: vec![0; layout.width * VIEW_HEIGHT],
             stage: Stage::Loop { first: true },
             semaphore: semaphore::Semaphore::new(hud::decoded(&archives.engine, "GEN-LAM.BPK")?),
             pedestrians,
@@ -737,6 +757,8 @@ impl Race {
             lead: Lead::default(),
             view: (0, 0),
             view_width: TRACK_VIEW_WIDTH,
+            wide: wide.is_some(),
+            wide_view: (0, 0),
             smoke: hud::decoded(&archives.engine, "SMOKE.BPK")?,
             power_ups,
             squeal: 0,
@@ -1440,10 +1462,7 @@ impl Race {
     /// buffer and the race's palette (0x4A9BA0, the intro's too), over the screen as shown, up
     /// to its first wait; or, the status bar not all in (TAB), the frame spinning away.
     fn start_outro(&mut self, sound: &mut Sound, outcome: Outcome) {
-        let frame: Vec<u8> = (0..VIEW_HEIGHT)
-            .flat_map(|y| (0..VIEW_WIDTH).map(move |x| (x, y)))
-            .map(|(x, y)| self.buffer.pixel(x, y))
-            .collect();
+        let frame = self.buffer.picture();
         let shown = (self.screen.as_slice(), &self.shown);
         let left = i64::from(self.left());
         let outro = outro::Outro::new(&self.palette, shown, &frame, left);
@@ -1480,22 +1499,13 @@ impl Race {
         Self::pause_sounds(sound, &asked);
     }
 
-    /// The buffer's track view (200 rows of 256) and HUD (200 rows of 64).
-    fn view_and_hud(&self) -> (Vec<u8>, Vec<u8>) {
-        let mut view = Vec::with_capacity(VIEW_HEIGHT * TRACK_VIEW_WIDTH as usize);
-        let mut hud = Vec::with_capacity(VIEW_HEIGHT * HUD_WIDTH as usize);
-        for y in 0..VIEW_HEIGHT {
-            let columns = HUD_WIDTH as usize..VIEW_WIDTH;
-            view.extend(columns.map(|x| self.buffer.pixel(x, y)));
-            hud.extend((0..HUD_WIDTH as usize).map(|x| self.buffer.pixel(x, y)));
-        }
-        (view, hud)
-    }
-
     /// The intro (0x41787C), over the loop's first frame, up to its first wait; `ending` when
     /// the race was abandoned before it.
     fn start_intro(&mut self, sound: &mut Sound, ending: bool) {
-        let (view, hud) = self.view_and_hud();
+        // The buffer's track view (200 rows of 256, or more) and HUD (200 rows of 64).
+        let hud_width = HUD_WIDTH as usize;
+        let view = self.buffer.columns(hud_width, self.buffer.layout().width);
+        let hud = self.buffer.columns(0, hud_width);
         let intro = intro::Intro::new(&self.palette, self.player, &view, &hud);
         sound.set_mask(intro.volume() >> 8);
         self.show_intro(&intro);
@@ -1573,10 +1583,7 @@ impl Race {
         keys.release_all();
         // 0x406580: the box flies in over the buffer's view as the pass left it, which at the
         // race's end is the last frame drawn and never shown.
-        let mut frame = Vec::with_capacity(VIEW_HEIGHT * VIEW_WIDTH);
-        for y in 0..VIEW_HEIGHT {
-            frame.extend((0..VIEW_WIDTH).map(|x| self.buffer.pixel(x, y)));
-        }
+        let frame = self.buffer.picture();
         let (pause, asked) = pause::Pause::new(&frame, picture, self.left(), rand);
         self.screen.copy_from_slice(pause.screen());
         (Box::new(pause), asked)
@@ -1715,11 +1722,7 @@ impl Race {
 
     /// The frame in the buffer copied onto the screen (0x4173E0).
     fn show_buffer(&mut self) {
-        for y in 0..VIEW_HEIGHT {
-            for x in 0..VIEW_WIDTH {
-                self.screen[y * VIEW_WIDTH + x] = self.buffer.pixel(x, y);
-            }
-        }
+        self.screen = self.buffer.picture();
     }
 
     fn show_intro(&mut self, intro: &intro::Intro) {
@@ -1746,21 +1749,30 @@ impl Race {
             }
             lead.steps = steps - 1;
         }
-        let info = &self.track.info;
-        let max_x = info.width as i32 - self.view_width;
-        let max_y = info.height as i32 - VIEW_HEIGHT as i32;
-        let x = (ftol(f64::from(car.x)) - (self.view_width >> 1) + lead.at[0])
-            .min(max_x)
-            .max(0);
-        let y = (ftol(f64::from(car.y)) - HALF_HEIGHT + lead.at[1])
-            .min(max_y)
-            .max(0);
-        self.view = (x as usize, y as usize);
+        self.view = self.view_corner(self.view_width);
+        self.wide_view = self.view_corner(self.shown_width());
     }
 
-    /// The view's corner on the track for this frame.
-    fn camera(&self) -> (usize, usize) {
-        self.view
+    /// The corner on the track of a view `width` wide centred on the player plus its lead,
+    /// kept inside the track.
+    fn view_corner(&self, width: i32) -> (i32, i32) {
+        let car = &self.cars[self.player];
+        let info = &self.track.info;
+        let max_x = info.width as i32 - width;
+        let max_y = info.height as i32 - VIEW_HEIGHT as i32;
+        let x = ftol(f64::from(car.x)) - (width >> 1) + self.lead.at[0];
+        let y = ftol(f64::from(car.y)) - HALF_HEIGHT + self.lead.at[1];
+        (x.min(max_x).max(0), y.min(max_y).max(0))
+    }
+
+    /// The shown view's corner on the track for this frame.
+    fn camera(&self) -> (i32, i32) {
+        self.wide_view
+    }
+
+    /// The shown view's width: the original's and the columns a widescreen race adds.
+    fn shown_width(&self) -> i32 {
+        self.view_width + (self.buffer.layout().width - VIEW_WIDTH) as i32
     }
 
     /// The HUD's width (0x456AA0): the track's view starts this far from the screen's left.
@@ -1798,19 +1810,21 @@ impl Race {
     /// `(width >> 2) + 1` dwords; what is on the track; the HUD.
     fn draw(&mut self, sound: &mut Sound) {
         self.move_view();
-        let (x, y) = self.camera();
+        let view = self.camera();
+        let (x, y) = (view.0 as usize, view.1 as usize);
         let width = self.track.info.width as usize;
         let image = &self.track.image.pixels;
         let left = self.left();
-        let copied = (((self.view_width >> 2) + 1) * 4) as usize;
+        let shown_width = self.shown_width();
+        let layout = self.buffer.layout();
+        let copied = (((shown_width >> 2) + 1) * 4) as usize;
         for row in 0..VIEW_HEIGHT {
             let from = (y + row) * width + x;
             let end = (from + copied).min(image.len());
-            let at = (row * STRIDE + LEFT) as i64 + i64::from(left);
-            self.buffer.copy(at, &image[from..end]);
+            self.buffer
+                .copy(layout.at(left, row as i32), &image[from..end]);
         }
         let car = (self.cars[self.player].x, self.cars[self.player].y);
-        let view = (x as i32, y as i32);
         let now = self.clock.timer;
         self.pedestrians
             .draw(&mut self.buffer, now, car, view, left);
@@ -1841,27 +1855,24 @@ impl Race {
                 now,
             );
         }
-        let (x, y) = self.camera();
-        let camera = (x as i32, y as i32);
         let cull = self.number != 0;
         scene::draw(
             &mut self.buffer,
             &self.track.scene,
             &self.scene,
-            camera,
+            view,
             cull,
-            (left, self.view_width),
+            (left, shown_width),
             self.session.pictures,
         );
-        let camera = (self.view.0 as i32, self.view.1 as i32);
         for car in &mut self.cars {
-            guns::draw_sparks(&mut self.buffer, car, &self.sparks, camera, left);
+            guns::draw_sparks(&mut self.buffer, car, &self.sparks, view, left);
         }
         self.power_ups.draw_notes(
             &mut self.buffer,
             &self.hud.small_font,
             self.pickup_money,
-            camera,
+            view,
             left,
             self.clock.between,
         );
@@ -1966,9 +1977,9 @@ impl Race {
         }
     }
 
-    /// Where the player's car is on the screen (0x40D929): where the view's lead puts it,
-    /// unless the view has stopped at the track's edge.
-    fn player_on_screen(&self) -> (i32, i32) {
+    /// Where the player's car is on the screen with a view `view_width` wide (0x40D929): where
+    /// the view's lead puts it, unless the view has stopped at the track's edge.
+    fn player_on_screen(&self, view_width: i32) -> (i32, i32) {
         let car = &self.cars[self.player];
         let info = &self.track.info;
         let axis = |position: f32, lead: i32, half: i32, size: i32, view: i32| {
@@ -1983,7 +1994,6 @@ impl Race {
         };
         let width = info.width as i32;
         let height = info.height as i32;
-        let view_width = self.view_width;
         (
             axis(car.x, self.lead.at[0], view_width >> 1, width, view_width) + self.left(),
             axis(
@@ -1996,25 +2006,35 @@ impl Race {
         )
     }
 
+    /// Where the car in place `slot` is on the screen with a view `width` wide whose corner on
+    /// the track is `corner`.
+    fn on_screen(&self, slot: usize, corner: (i32, i32), width: i32) -> (i32, i32) {
+        if slot == self.player {
+            return self.player_on_screen(width);
+        }
+        let car = &self.cars[slot];
+        (
+            ((f64::from(car.x) - f64::from(corner.0)) + f64::from(self.left())) as i32,
+            (f64::from(car.y) - f64::from(corner.1)) as i32,
+        )
+    }
+
     /// `drawCarInRace` (0x40D920): every car's headlights, the player's first, then the
     /// player's sprite and the others' over it, those far off the view left out.
     fn draw_cars(&mut self) {
-        let (camera_x, camera_y) = self.camera();
         let left = self.left();
-        let on_screen: Vec<(i32, i32)> = (0..self.cars.len())
-            .map(|slot| {
-                if slot == self.player {
-                    return self.player_on_screen();
-                }
-                let car = &self.cars[slot];
-                (
-                    ((f64::from(car.x) - camera_x as f64) + f64::from(left)) as i32,
-                    (f64::from(car.y) - camera_y as f64) as i32,
-                )
-            })
-            .collect();
-        for (car, &(x, y)) in self.cars.iter_mut().zip(&on_screen) {
+        let layout = self.buffer.layout();
+        let places = |corner: (i32, i32), width: i32| -> Vec<(i32, i32)> {
+            (0..self.cars.len())
+                .map(|slot| self.on_screen(slot, corner, width))
+                .collect()
+        };
+        let on_screen = places(self.camera(), self.shown_width());
+        let in_original = places(self.view, self.view_width);
+        for (slot, car) in self.cars.iter_mut().enumerate() {
+            let (x, y) = on_screen[slot];
             car.screen = [x, y];
+            car.shift = x - in_original[slot].0;
         }
         let others = (0..self.cars.len()).filter(|&slot| slot != self.player);
         let lit = &self.track.lit;
@@ -2024,8 +2044,7 @@ impl Race {
         }
         for slot in others.clone() {
             let (x, y) = on_screen[slot];
-            let near = x > left - 40 && x < 360 && y > -40 && y < VIEW_HEIGHT as i32 + 40;
-            if near && self::lit(&self.cars[slot]) {
+            if layout.near((x, y), left, 40) && self::lit(&self.cars[slot]) {
                 cars::headlights(&mut self.buffer, (x, y), self.cars[slot].angle, lit);
             }
         }
@@ -2047,7 +2066,7 @@ impl Race {
         }
         for slot in others {
             let (x, y) = on_screen[slot];
-            if x > left - 20 && x < 340 && y > -20 && y < VIEW_HEIGHT as i32 + 20 {
+            if layout.near((x, y), left, 20) {
                 cars::draw_sprite(
                     &mut self.buffer,
                     &self.sprites,
@@ -2055,9 +2074,15 @@ impl Race {
                     self.cars[slot].sprite,
                 );
             }
-            let near = x > left - 8 && x < 328 && y > -8 && y < VIEW_HEIGHT as i32 + 8;
-            if near && self.cars[slot].handling.damage <= 0 {
-                cars::draw_fire(&mut self.buffer, &mut self.cars[slot], &self.fire, now);
+            let car = &mut self.cars[slot];
+            if car.handling.damage > 0 {
+                continue;
+            }
+            // Its fire moves on only while the original's view has it.
+            if Layout::ORIGINAL.near(in_original[slot], left, 8) {
+                cars::draw_fire(&mut self.buffer, car, &self.fire, now);
+            } else if layout.near((x, y), left, 8) {
+                cars::draw_fire_beside(&mut self.buffer, car, &self.fire, now);
             }
         }
     }
@@ -2071,18 +2096,35 @@ impl Race {
         for corners in &shadows.triangles {
             let points = corners.map(|corner| {
                 let (x, y) = shadows.points[corner];
-                (x - camera_x as i32, y - camera_y as i32)
+                (x - camera_x, y - camera_y)
             });
-            if shadow_in_view(points, self.view_width >> 1) {
+            if shadow_in_view(points, self.shown_width() >> 1) {
                 let on_screen = points.map(|(x, y)| (x + self.left(), y));
                 raster::light_triangle(&mut self.buffer, on_screen, &self.shade);
             }
         }
     }
 
-    /// The screen doubled into the 640x480 window from row 40.
+    /// A widescreen race's screen as a picture of its own, in the original's pixel shape;
+    /// `None` for the original's race, which [`Race::present`] puts into its window.
+    pub(crate) fn wide_frame<'a>(&'a self, palette: &'a Palette) -> Option<Frame<'a>> {
+        let (width, height) = (self.buffer.layout().width as u32, VIEW_HEIGHT as u32);
+        self.wide.then_some(Frame {
+            width,
+            height,
+            pixels: &self.screen,
+            palette: &palette.0,
+            aspect: (width * PIXEL_ASPECT.0, height * PIXEL_ASPECT.1),
+        })
+    }
+
+    /// The original's screen doubled into the 640x480 window from row 40; black for a
+    /// widescreen race, which the window does not show.
     pub(crate) fn present(&self, window: &mut [u8]) {
         window.fill(0);
+        if self.wide {
+            return;
+        }
         for row in 0..VIEW_HEIGHT {
             for column in 0..VIEW_WIDTH {
                 let pixel = self.screen[row * VIEW_WIDTH + column];

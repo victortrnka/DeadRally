@@ -7,7 +7,7 @@
 use crate::campaign::Rand;
 use crate::trig::{cos, sin};
 
-use super::buffer::{Buffer, STRIDE};
+use super::buffer::Buffer;
 use super::driving::{ACCELERATE, BRAKE, Car, MINE, RADIANS};
 use super::raster::ftol;
 
@@ -192,24 +192,24 @@ pub(super) fn draw_puffs(
     left: i32,
     between: i32,
 ) {
+    let layout = buffer.layout();
     for slot in 0..PUFFS {
         for side in 0..2 {
             let [age, x, y] = car.puffs[side][slot];
             if age <= 0 {
                 continue;
             }
-            let column = x - camera_x + left;
-            let row = y - camera_y;
-            if column >= 4 && column + 4 < 320 && row >= 4 && row + 4 < 200 {
+            let column = x - camera_x + left - 4;
+            let row = y - camera_y - 4;
+            if layout.shows(column, row, PUFF_SIDE as i32) {
                 let picture = match age {
                     ..=4 => 0,
                     5..=8 => 1,
                     _ => 2,
                 } * PUFF_SIDE
                     * PUFF_SIDE;
-                let at = i64::from(row) * STRIDE as i64 + i64::from(column) - 0x7A4;
                 let picture = pictures.get(picture..).unwrap_or(&[]);
-                buffer.draw(picture, PUFF_SIDE, PUFF_SIDE, at);
+                buffer.draw(picture, PUFF_SIDE, PUFF_SIDE, layout.at(column, row));
             }
             let age = age + between;
             car.puffs[side][slot][0] = if age >= PUFF_AGE { 0 } else { age };

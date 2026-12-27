@@ -1,14 +1,14 @@
 //! The race's intro (`sub_404C30`, run once the race loop has drawn its first frame): the
 //! track's view tilts up from edge-on as it fades in from black, in grey but for the player's
 //! car, while the HUD slides in from the left; the player's car flashes; then the colours come
-//! back. It draws straight into the 320x200 screen, and it leaves the palette a little off the
-//! track's: its last steps stop at 248/256 of the colours, 250/256 for the player's car.
+//! back. It draws straight into the screen (320x200; the view takes what a widescreen race
+//! adds), and it leaves the palette a little off the track's: its last steps stop at 248/256
+//! of the colours, 250/256 for the player's car.
 
 use deadrally_gamedata::image::Palette;
 
-/// The screen's size, and the view's and the HUD's widths on it.
-pub(super) const WIDTH: usize = 320;
-pub(super) const HEIGHT: usize = 200;
+/// The screen's height, and the HUD's width and the original's view's on it.
+pub(super) const HEIGHT: usize = super::buffer::HEIGHT;
 pub(super) const VIEW: usize = 256;
 pub(super) const HUD: usize = 64;
 
@@ -41,34 +41,37 @@ pub(super) fn tilt(factor: f64) -> (i32, i32) {
     (row_step, narrowing)
 }
 
-/// Row `y` of the screen right of the HUD from the view (200 rows of 256 and a blank one)
-/// `down` 256ths of a row down it, narrowed by `narrowing` and centred, black beyond the
-/// view's last row.
+/// Row `y` of the screen right of the HUD from the view (200 rows of 256, or of a widescreen
+/// race's more, and a blank one) `down` 256ths of a row down it, narrowed by `narrowing` and
+/// centred, black beyond the view's last row. A wider row narrows in proportion.
 pub(super) fn view_row(screen: &mut [u8], view: &[u8], y: usize, down: i32, narrowing: i32) {
-    let row = y * WIDTH + HUD;
-    let from = (down & !0xFF).min((HEIGHT * VIEW) as i32);
-    let narrow = (from * narrowing) >> 16;
-    // Ten pixels cleared each side of the row, as far as the view's edges.
-    for x in (narrow >> 1) - 10..narrow >> 1 {
+    let width = view.len() / (HEIGHT + 1);
+    let across = width as i32;
+    let row = y * (HUD + width) + HUD;
+    let from = (down >> 8).min(HEIGHT as i32);
+    let narrow = (((from * VIEW as i32) * narrowing) >> 16) * across / VIEW as i32;
+    // Ten pixels (of 256) cleared each side of the row, as far as the view's edges.
+    let cleared = 10 * across / VIEW as i32;
+    for x in (narrow >> 1) - cleared..narrow >> 1 {
         if x >= 0 {
             screen[row + x as usize] = 0;
         }
     }
     // 256 pixels from the one before the row's start (`sub_43B370`), each written where the
-    // last was until 256 steps of `255 - narrow` have passed.
+    // last was until 256 steps of `255 - narrow` have passed (or the wider row's as many).
     let mut x = (narrow >> 1) as usize;
     let mut passed = 0;
-    for i in 0..VIEW as i32 {
-        let at = from + i - 1;
+    for i in 0..across {
+        let at = from * across + i - 1;
         screen[row + x] = if at < 0 { 0 } else { view[at as usize] };
-        passed += 255 - narrow;
-        if passed & 0x100 != 0 {
-            passed &= 0xFF;
+        passed += across - 1 - narrow;
+        if passed >= across {
+            passed -= across;
             x += 1;
         }
     }
-    let right = 255 - (narrow - (narrow >> 1));
-    for x in right..(right + 10).min(VIEW as i32) {
+    let right = across - 1 - (narrow - (narrow >> 1));
+    for x in right..(right + cleared).min(across) {
         screen[row + x as usize] = 0;
     }
 }
@@ -98,7 +101,8 @@ pub(crate) struct Intro {
     car: std::ops::RangeInclusive<usize>,
     /// The palette over 90 (0x4B3400), in grey but for the player's car.
     table: [[f32; 3]; 256],
-    /// The track's view, 200 rows of 256 and a blank row (0x481E20).
+    /// The track's view, 200 rows of 256 (or a widescreen race's more) and a blank row
+    /// (0x481E20).
     view: Vec<u8>,
     /// The HUD, 200 rows of 64 (0x48E720).
     hud: Vec<u8>,
@@ -112,8 +116,9 @@ pub(crate) struct Intro {
 }
 
 impl Intro {
-    /// The intro over the race's first frame, `view` its track's view (200 rows of 256) and
-    /// `hud` its HUD (200 rows of 64), the player in place `player`; run to its first wait.
+    /// The intro over the race's first frame, `view` its track's view (200 rows of 256, or of a
+    /// widescreen race's more) and `hud` its HUD (200 rows of 64), the player in place
+    /// `player`; run to its first wait.
     pub(crate) fn new(base: &Palette, player: usize, view: &[u8], hud: &[u8]) -> Intro {
         let first = 10 * player + 15;
         let car = first..=first + 9;
@@ -130,14 +135,15 @@ impl Intro {
             };
         }
         let mut view = view.to_vec();
-        view.resize((HEIGHT + 1) * VIEW, 0);
+        let width = view.len() / HEIGHT;
+        view.resize((HEIGHT + 1) * width, 0);
         let mut intro = Intro {
             base: base.clone(),
             car,
             table,
             view,
             hud: hud.to_vec(),
-            screen: vec![0; WIDTH * HEIGHT],
+            screen: vec![0; (HUD + width) * HEIGHT],
             palette: Palette::BLACK,
             factor: 1.0,
             step: STEP_START,
@@ -212,10 +218,10 @@ impl Intro {
     /// distance down and centred, black beyond the view's last row.
     fn draw(&mut self, factor: f64) {
         let width = (factor * HUD_PER_DEGREE) as usize;
-        for y in 0..HEIGHT {
+        let across = self.screen.len() / HEIGHT;
+        for (y, row) in self.screen.chunks_mut(across).enumerate() {
             let from = y * HUD + HUD - width;
-            self.screen[y * WIDTH..y * WIDTH + width]
-                .copy_from_slice(&self.hud[from..from + width]);
+            row[..width].copy_from_slice(&self.hud[from..from + width]);
         }
         let (row_step, narrowing) = tilt(factor);
         let mut down = 0i32;
@@ -265,6 +271,7 @@ impl Intro {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::race::buffer::WIDTH;
 
     /// A track's palette with every entry its own colour, the player's at 20.
     fn base() -> Palette {
@@ -347,6 +354,31 @@ mod tests {
             );
             assert_eq!(row[WIDTH - 1], 0, "row {y}");
         }
+    }
+
+    /// A widescreen race's zoom takes as long and ends on its whole view too, squeezed by the
+    /// same one column.
+    #[test]
+    fn a_wide_zoom_ends_on_the_whole_wide_view() {
+        let (width, wide_view) = (424, 424 - HUD);
+        let view: Vec<u8> = (0..HEIGHT * wide_view)
+            .map(|i| (i % 251) as u8 + 1)
+            .collect();
+        let hud = vec![9; HEIGHT * HUD];
+        let mut intro = Intro::new(&base(), 0, &view, &hud);
+        for _ in 0..41 {
+            assert!(intro.wait());
+        }
+        for y in [0, 99, 199] {
+            let row = &intro.screen()[y * width..(y + 1) * width];
+            assert!(row[..HUD].iter().all(|&p| p == 9), "row {y}");
+            assert_eq!(
+                &row[HUD..width - 1],
+                &view[y * wide_view..(y + 1) * wide_view - 1],
+                "row {y}"
+            );
+        }
+        assert_eq!(run(&mut intro) + 41 + 1, 175);
     }
 
     /// The race's sound rises with the zoom, from almost nothing at its first frame (the factor

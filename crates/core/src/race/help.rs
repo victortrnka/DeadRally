@@ -7,9 +7,10 @@
 use deadrally_gamedata::image::Palette;
 use deadrally_gamedata::text::HelpTexts;
 
-/// The screen's size, and the fades' steps.
-const WIDTH: usize = 320;
-const PIXELS: usize = WIDTH * 200;
+use super::buffer::{HEIGHT, WIDTH};
+
+/// The pages' size, and the fades' steps.
+const PIXELS: usize = WIDTH * HEIGHT;
 const STEPS: i32 = 63;
 /// Where the keys' page's lines start: column 60, the global keys' heading on row 8 and their
 /// lines from row 20, the keyboard's heading on row 72 and its controls from row 84, the
@@ -143,10 +144,21 @@ fn keys_page(
     screen
 }
 
+/// `page` (320x200) in the middle of a screen of `width` columns, black (entry 0 of both
+/// pages' palettes) beside it: a widescreen race's help.
+fn centred(page: &[u8], width: usize) -> Vec<u8> {
+    let left = (width - WIDTH) / 2;
+    let mut screen = vec![0; width * HEIGHT];
+    for (row, line) in screen.chunks_mut(width).zip(page.chunks(WIDTH)) {
+        row[left..left + line.len()].copy_from_slice(line);
+    }
+    screen
+}
+
 impl Help {
-    /// The help over the race's `screen` (320x200) and `palette` (0x4A9BA0); its keys' page
-    /// written with `texts` in `font` for the `controls`' keys and the `pads`' inputs. Nothing
-    /// changes until the next tick.
+    /// The help over the race's `screen` (320x200, or a widescreen race's) and `palette`
+    /// (0x4A9BA0); its keys' page written with `texts` in `font` for the `controls`' keys and
+    /// the `pads`' inputs. Nothing changes until the next tick.
     pub(crate) fn new(
         race: (&[u8], &Palette),
         pages: &Pages,
@@ -155,10 +167,13 @@ impl Help {
         (controls, pads): (&[u32; 8], &[u32]),
     ) -> Help {
         let keys = keys_page(&pages.keys.0, font, texts, controls, pads);
+        let width = race.0.len() / HEIGHT;
+        let mut info = pages.info.0.clone();
+        info.resize(PIXELS, 0);
         let mut help = Help {
             race: (race.0.to_vec(), race.1.clone()),
-            keys: (keys, pages.keys.1.clone()),
-            info: (pages.info.0.clone(), pages.info.1.clone()),
+            keys: (centred(&keys, width), pages.keys.1.clone()),
+            info: (centred(&info, width), pages.info.1.clone()),
             screen: race.0.to_vec(),
             palette: race.1.clone(),
             target: race.1.clone(),
@@ -166,7 +181,6 @@ impl Help {
             tick: 0,
             phase: Phase::Out(Page::Race, STEPS),
         };
-        help.info.0.resize(PIXELS, 0);
         help.aim(race.1.clone());
         help
     }
@@ -207,7 +221,7 @@ impl Help {
                         Page::Keys => &self.keys,
                         Page::Info => &self.info,
                     };
-                    self.screen.copy_from_slice(&screen[..PIXELS]);
+                    self.screen.copy_from_slice(screen);
                     let palette = palette.clone();
                     self.aim(palette);
                     Phase::In(next, STEPS)
@@ -341,6 +355,20 @@ mod tests {
         assert_eq!(ticks + 1, 63 + 63 + 10 + 1 + 63 + 63 + 1 + 63 + 63);
         assert_eq!(help.palette(), &palette(3));
         assert_eq!(help.screen()[0], 3);
+    }
+
+    /// The help's pages stay 320 columns wide in the middle of a widescreen race, black beside
+    /// them: stretched or cut, a player could not read the keys.
+    #[test]
+    fn a_wide_race_s_help_has_its_pages_in_the_middle() {
+        let page: Vec<u8> = (0..PIXELS).map(|at| (at % WIDTH / 2) as u8 + 1).collect();
+        let screen = centred(&page, 424);
+        assert_eq!(screen.len(), 424 * HEIGHT);
+        for y in [0, 199] {
+            let row = &screen[y * 424..(y + 1) * 424];
+            assert_eq!(&row[52..372], &page[..WIDTH]);
+            assert!(row[..52].iter().chain(&row[372..]).all(|&p| p == 0));
+        }
     }
 
     /// The fades round as the original's 16.16 does: 63 goes down by one a tick, and a colour

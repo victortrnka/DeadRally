@@ -7,7 +7,7 @@ use deadrally_gamedata::race::RaceError;
 
 use crate::trig::{cos, sin};
 
-use super::buffer::{Buffer, LEFT, STRIDE};
+use super::buffer::{Buffer, HEIGHT, Layout};
 use super::driving::{Car, RADIANS};
 use super::raster::nearest;
 
@@ -23,8 +23,6 @@ pub(crate) const FRAMES: usize = 96;
 const SPRITES: usize = FRAME * FRAMES;
 /// The palette entries a car's colour has in its sprites, moved 10 along a driver.
 const COLOUR: std::ops::RangeInclusive<u8> = 15..=24;
-/// The rows the sprites draw in.
-const ROWS: i64 = 200;
 /// The rocket's flames' side (`ROCKET1.BPK`, `ROCKET2.BPK`: 24 directions), and the timer's
 /// ticks between their turns.
 const FLAME: usize = 16;
@@ -79,12 +77,14 @@ fn recolour(sprites: &mut [u8], slot: usize) {
 /// `sub_43AEC0`: the 40x40 sprite at `offset` in `sprites` centred on (`x`, `y`), its 0
 /// bytes left out, rows outside the race's 200 left out whole.
 pub(crate) fn draw_sprite(buffer: &mut Buffer, sprites: &[u8], (x, y): (i32, i32), offset: usize) {
-    let mut at = i64::from(y - 20) * STRIDE as i64 + i64::from(x - 20) + LEFT as i64;
+    let layout = buffer.layout();
+    let stride = layout.stride as i64;
+    let mut at = layout.at(x - 20, y - 20);
     for row in sprites[offset..offset + FRAME].chunks(SIDE) {
-        if (0..ROWS * STRIDE as i64).contains(&at) {
+        if (0..HEIGHT as i64 * stride).contains(&at) {
             buffer.draw(row, SIDE, 1, at);
         }
-        at += STRIDE as i64;
+        at += stride;
     }
 }
 
@@ -115,25 +115,15 @@ pub(crate) fn headlights(buffer: &mut Buffer, (x, y): (i32, i32), angle: f32, ta
     super::raster::light_triangle(buffer, [(x, y), far(from_170), near(from_162)], table);
 }
 
-/// The timer's ticks between a wreck's fire's pictures (`BURN1A.BPK`, eight), and the end
-/// of the rows the buffer's drawing reaches.
+/// The timer's ticks between a wreck's fire's pictures (`BURN1A.BPK`, eight).
 const FIRE_TICKS: u32 = 3;
 const FIRES: usize = 8;
-const BUFFER_END: i64 = 0x19000;
 
 /// `sub_43AFC0` from `drawCarInRace`: a wreck's fire over its sprite, centred where the car
-/// shows, rows outside the buffer left out; the next picture once 3 ticks of the timer `now`
-/// have passed since the last move.
+/// shows, rows outside the buffer (past 0x19000 in the original's) left out; the next picture
+/// once 3 ticks of the timer `now` have passed since the last move.
 pub(super) fn draw_fire(buffer: &mut Buffer, car: &mut Car, fire: &[u8], now: u32) {
-    let [x, y] = car.screen;
-    let picture = fire.get(car.fire * FLAME * FLAME..).unwrap_or(&[]);
-    for row in 0..FLAME {
-        let at = i64::from(y - 8 + row as i32) * STRIDE as i64 + i64::from(x - 8) + LEFT as i64;
-        if (0..BUFFER_END).contains(&at) {
-            let line = picture.get(row * FLAME..).unwrap_or(&[]);
-            buffer.draw(line, FLAME, 1, at);
-        }
-    }
+    fire_picture(buffer, car, fire, car.fire);
     if now >= car.fire_time.wrapping_add(FIRE_TICKS) {
         car.fire = if car.fire + 1 >= FIRES {
             0
@@ -144,11 +134,32 @@ pub(super) fn draw_fire(buffer: &mut Buffer, car: &mut Car, fire: &[u8], now: u3
     }
 }
 
+/// The fire of a wreck that only a widescreen race shows: its pictures by the timer alone, as
+/// the original moves its own on ([`draw_fire`]) only for a wreck in its 4:3 view.
+pub(super) fn draw_fire_beside(buffer: &mut Buffer, car: &Car, fire: &[u8], now: u32) {
+    fire_picture(buffer, car, fire, (now / FIRE_TICKS) as usize % FIRES);
+}
+
+fn fire_picture(buffer: &mut Buffer, car: &Car, fire: &[u8], which: usize) {
+    let layout = buffer.layout();
+    let end = HEIGHT as i64 * layout.stride as i64;
+    let [x, y] = car.screen;
+    let picture = fire.get(which * FLAME * FLAME..).unwrap_or(&[]);
+    for row in 0..FLAME {
+        let at = layout.at(x - 8, y - 8 + row as i32);
+        if (0..end).contains(&at) {
+            let line = picture.get(row * FLAME..).unwrap_or(&[]);
+            buffer.draw(line, FLAME, 1, at);
+        }
+    }
+}
+
 /// `sub_40F450` for each car after the guns' flashes: a car whose rocket burned since the
 /// last frame, with turbo left, shows the rocket's flame 2.3 car sizes behind it, both
 /// offsets rounded half up; the flames' `phase` (0x456AFC), which all cars share, turns
 /// when a flame is drawn 4 ticks of the timer `now` after the car's last turn. The burn is
-/// forgotten every frame.
+/// forgotten every frame. A flame that only a widescreen race shows takes its picture from the
+/// timer and leaves the phase alone: the original does not turn it for a flame out of view.
 pub(super) fn draw_flame(
     buffer: &mut Buffer,
     car: &mut Car,
@@ -165,15 +176,21 @@ pub(super) fn draw_flame(
         let x = car.screen[0] + bx - 8;
         let y = car.screen[1] + by - 8;
         let side = FLAME as i32;
-        if x >= 0 && x + side < 320 && y >= 0 && y + side < 200 {
+        let layout = buffer.layout();
+        let in_original = Layout::ORIGINAL.shows(x - car.shift, y, side);
+        if layout.shows(x, y, side) {
             let start = usize::try_from(car.direction / 4).unwrap_or(0) * FLAME * FLAME;
-            let picture = flames[*phase].get(start..).unwrap_or(&[]);
-            let at = i64::from(y) * STRIDE as i64 + i64::from(x) + LEFT as i64;
-            buffer.draw(picture, FLAME, FLAME, at);
-            if now >= car.fire_time.wrapping_add(FLAME_TICKS) {
-                *phase = if *phase + 1 > 1 { 0 } else { *phase + 1 };
-                car.fire_time = now;
-            }
+            let which = if in_original {
+                *phase
+            } else {
+                (now / FLAME_TICKS) as usize % flames.len()
+            };
+            let picture = flames[which].get(start..).unwrap_or(&[]);
+            buffer.draw(picture, FLAME, FLAME, layout.at(x, y));
+        }
+        if in_original && now >= car.fire_time.wrapping_add(FLAME_TICKS) {
+            *phase = if *phase + 1 > 1 { 0 } else { *phase + 1 };
+            car.fire_time = now;
         }
     }
     car.handling.rocket_used = false;
@@ -281,6 +298,47 @@ mod tests {
         car.handling.rocket_used = true;
         draw_flame(&mut buffer, &mut car, &flames, &mut phase, 104);
         assert_eq!((phase, car.fire_time), (0, 104));
+    }
+
+    /// In a widescreen race a rocket burning in the columns the original does not show still
+    /// has its flame, but the phase all cars share must not turn for it: the next race starts
+    /// from that phase, and the same race would leave another one than in 4:3.
+    #[test]
+    fn a_flame_beside_the_original_s_view_shows_and_leaves_the_phase() {
+        let flames = [vec![3; FLAME * FLAME * 24], vec![4; FLAME * FLAME * 24]];
+        let mut car = rocket_car();
+        (car.screen, car.shift) = ([400, 100], 52);
+        let mut phase = 0;
+        let mut buffer = Buffer::new(Layout::new(424));
+        draw_flame(&mut buffer, &mut car, &flames, &mut phase, 100);
+        assert_eq!(buffer.pixel(392, 109), 4, "its picture by the timer");
+        assert_eq!((phase, car.fire_time), (0, 0));
+        // A little further left the original's view has it whole.
+        car.screen = [370, 100];
+        car.handling.rocket_used = true;
+        draw_flame(&mut buffer, &mut car, &flames, &mut phase, 100);
+        assert_eq!(phase, 0, "310 to 326: over the edge in the original");
+        car.screen = [350, 100];
+        car.handling.rocket_used = true;
+        draw_flame(&mut buffer, &mut car, &flames, &mut phase, 100);
+        assert_eq!((phase, car.fire_time), (1, 100));
+    }
+
+    /// A wreck burning beside the original's view flickers there, and its fire waits where the
+    /// original leaves it.
+    #[test]
+    fn a_fire_beside_the_original_s_view_burns_by_the_timer() {
+        let fire: Vec<u8> = (0..8u8).flat_map(|k| [k + 1; FLAME * FLAME]).collect();
+        let mut car = rocket_car();
+        car.screen = [400, 100];
+        let mut buffer = Buffer::new(Layout::new(424));
+        let mut shown = Vec::new();
+        for now in [0, 3, 6, 24] {
+            draw_fire_beside(&mut buffer, &car, &fire, now);
+            shown.push(buffer.pixel(392, 92));
+        }
+        assert_eq!(shown, [1, 2, 3, 1]);
+        assert_eq!((car.fire, car.fire_time), (0, 0));
     }
 
     /// A wreck burns over its sprite: the fire's pictures one after another, the next 3 ticks

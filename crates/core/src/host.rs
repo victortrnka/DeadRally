@@ -207,6 +207,25 @@ pub fn letterbox(output_width: u32, output_height: u32, aspect: (u32, u32)) -> V
     }
 }
 
+/// The original's screen in a race, and the widest a widescreen race gets: 21:9.
+const RACE_COLUMNS: u32 = 320;
+const WIDEST: (u32, u32) = (21, 9);
+
+/// The columns of a widescreen race that fill an output of `output_width` x `output_height`
+/// with 200 rows of the original's pixels, 320x200 on a 4:3 screen: 384 on 16:10, 424 on 16:9;
+/// a multiple of 4, no fewer than the original's 320 and no more than 21:9 takes.
+#[must_use]
+pub fn race_columns(output_width: u32, output_height: u32) -> u32 {
+    // 320 columns on 4:3: 240 for each time the screen's height goes into its width.
+    let columns = |width: u32, height: u32| {
+        let across = u64::from(width) * u64::from(RACE_COLUMNS * 3 / 4);
+        across.checked_div(u64::from(height)).unwrap_or(0)
+    };
+    let most = columns(WIDEST.0, WIDEST.1);
+    let fitting = columns(output_width, output_height).min(most) & !3;
+    u32::try_from(fitting).map_or(RACE_COLUMNS, |fitting| fitting.max(RACE_COLUMNS))
+}
+
 /// A picture of `size` at the largest whole scale that fits the output, centred, as `-nogl`
 /// shows the original's software picture (spec M7); an output smaller than the picture gets
 /// [`letterbox`]'s fit instead.
@@ -522,6 +541,38 @@ mod tests {
         // A window too small for it is fitted as the scaled picture is.
         assert_eq!(shown(320, 240), letterbox(320, 240, (640, 480)));
         assert_eq!(shown(0, 0), letterbox(0, 0, (640, 480)));
+    }
+
+    #[test]
+    fn a_widescreen_race_fills_the_screen_it_starts_on() {
+        // The columns that leave no bars at the sides: too few and the option does nothing
+        // for the player, too many and the race gets bars above and below.
+        for (output, columns) in [
+            ((1920, 1200), 384),
+            ((1920, 1080), 424),
+            ((1366, 768), 424),
+            ((1024, 768), 320),
+            // 21:9 is the widest, and a screen narrower than 4:3 gets the original's view.
+            ((2560, 1080), 560),
+            ((5120, 1440), 560),
+            ((1080, 1920), 320),
+            // A minimised window has no shape.
+            ((0, 0), 320),
+        ] {
+            assert_eq!(race_columns(output.0, output.1), columns, "{output:?}");
+        }
+        for (width, height) in [(1920, 1200), (1920, 1080), (3440, 1440)] {
+            let columns = race_columns(width, height);
+            let view = letterbox(width, height, (columns * 5, 200 * 6));
+            assert_eq!(
+                view.height, height,
+                "{width}x{height}: the race's full height"
+            );
+            assert!(
+                width - view.width <= width / 40,
+                "{width}x{height}: {view:?}"
+            );
+        }
     }
 
     #[test]

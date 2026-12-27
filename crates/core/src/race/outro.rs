@@ -7,7 +7,7 @@
 use deadrally_gamedata::image::Palette;
 
 use super::intro::{
-    HEIGHT, HUD, HUD_PER_DEGREE, NINETIETH, STEP_GROWTH, STEP_START, VIEW, WIDTH, tilt, view_row,
+    HEIGHT, HUD, HUD_PER_DEGREE, NINETIETH, STEP_GROWTH, STEP_START, tilt, view_row,
 };
 use super::raster::ftol;
 
@@ -23,9 +23,10 @@ pub(crate) enum Outro {
 }
 
 impl Outro {
-    /// The end over the screen as shown (`screen`, 320x200, in the colours `shown`), from the
-    /// race's last frame in the buffer (`frame`, 320x200) and the race's palette `base`: the
-    /// tilt when the HUD is in (`hud_width`, 0x456AA0, at 64), else the spin (0x4055BF).
+    /// The end over the screen as shown (`screen`, in the colours `shown`), from the race's
+    /// last frame in the buffer (`frame`; both 320x200, or a widescreen race's) and the race's
+    /// palette `base`: the tilt when the HUD is in (`hud_width`, 0x456AA0, at 64), else the
+    /// spin (0x4055BF).
     pub(crate) fn new(
         base: &Palette,
         (screen, shown): (&[u8], &Palette),
@@ -33,7 +34,7 @@ impl Outro {
         hud_width: i64,
     ) -> Outro {
         if hud_width == HUD as i64 {
-            let rows = || frame.chunks(WIDTH).take(HEIGHT);
+            let rows = || frame.chunks(frame.len() / HEIGHT);
             let view: Vec<u8> = rows().flat_map(|row| &row[HUD..]).copied().collect();
             let hud: Vec<u8> = rows().flat_map(|row| &row[..HUD]).copied().collect();
             Outro::Tilt(Tilt::new(base, screen, &view, &hud))
@@ -93,23 +94,18 @@ pub(crate) struct Tilt {
 }
 
 impl Tilt {
-    /// The tilt over the screen as shown (`screen`, 320x200), its colours from `base`, from
-    /// the race's last frame: `view` its track's view (200 rows of 256) and `hud` its HUD
-    /// (200 rows of 64); run to its first wait.
+    /// The tilt over the screen as shown (`screen`), its colours from `base`, from the race's
+    /// last frame: `view` its track's view (200 rows of 256, or of a widescreen race's more) and
+    /// `hud` its HUD (200 rows of 64); run to its first wait.
     pub(crate) fn new(base: &Palette, screen: &[u8], view: &[u8], hud: &[u8]) -> Tilt {
         let ninetieth = f64::from(f32::from_bits(NINETIETH));
         let mut table = [[0.0; 3]; 256];
         for (entry, colour) in table.iter_mut().zip(&base.0) {
             *entry = colour.map(|c| (f64::from(c) * ninetieth) as f32);
         }
-        let mut turned: Vec<u8> = view
-            .chunks(VIEW)
-            .take(HEIGHT)
-            .rev()
-            .flatten()
-            .copied()
-            .collect();
-        turned.resize((HEIGHT + 1) * VIEW, 0);
+        let width = view.len() / HEIGHT;
+        let mut turned: Vec<u8> = view.chunks(width).rev().flatten().copied().collect();
+        turned.resize((HEIGHT + 1) * width, 0);
         let mut outro = Tilt {
             table,
             view: turned,
@@ -171,12 +167,13 @@ impl Tilt {
     fn draw(&mut self, factor: f64) {
         let width = ftol(factor * HUD_PER_DEGREE);
         let left = usize::try_from(width).unwrap_or(0).min(HUD);
-        for y in 0..HEIGHT {
+        let across = self.screen.len() / HEIGHT;
+        for (y, row) in self.screen.chunks_mut(across).enumerate() {
             let from = y * HUD + HUD - left;
-            self.screen[y * WIDTH..y * WIDTH + left].copy_from_slice(&self.hud[from..from + left]);
+            row[..left].copy_from_slice(&self.hud[from..from + left]);
             let cleared = usize::try_from(self.hud_width - width).unwrap_or(0);
-            let end = (left + cleared).min(WIDTH);
-            self.screen[y * WIDTH + left..y * WIDTH + end].fill(0);
+            let end = (left + cleared).min(across);
+            row[left..end].fill(0);
         }
         self.hud_width = width;
         let (row_step, narrowing) = tilt(factor);
@@ -209,7 +206,7 @@ const TURN_SCALE: f64 = 1024.0;
 pub(crate) struct Spin {
     /// The race's palette over 150 (0x4B3400).
     table: [[f32; 3]; 256],
-    /// The race's last frame, 320x200 (0x481E20).
+    /// The race's last frame, 320x200 or a widescreen race's (0x481E20).
     frame: Vec<u8>,
     /// Each step's cosine and sine times 1024 (the tables at 0x46F204 and 0x4A6854).
     turns: Vec<(i32, i32)>,
@@ -221,7 +218,7 @@ pub(crate) struct Spin {
 
 impl Spin {
     /// The spin over the screen as shown (`screen`, in the colours `shown`), from the race's
-    /// last frame (`frame`, 320x200) and its palette `base`; nothing drawn until its first
+    /// last frame (`frame`) and its palette `base`; nothing drawn until its first
     /// wait.
     fn new(base: &Palette, (screen, shown): (&[u8], &Palette), frame: &[u8]) -> Spin {
         let fraction = f64::from(f32::from_bits(HUNDRED_FIFTIETH));
@@ -274,18 +271,19 @@ impl Spin {
     /// The screen's squares of two pixels, each from the frame's square at the place it turns
     /// to, or black when that place is not inside the frame's outer rows and columns.
     fn draw(&mut self, cos: i32, sin: i32) {
+        let width = self.frame.len() / HEIGHT;
         for row in 0..HEIGHT / 2 {
             let down = 2 * row as i32 + 1;
-            for column in 0..WIDTH / 2 {
+            for column in 0..width / 2 {
                 let across = 2 * column as i32 + 1;
                 let x = ((cos * across) >> 10) - ((sin * down) >> 10);
                 let y = ((sin * across) >> 10) + ((cos * down) >> 10);
-                let inside = x > 0 && x < WIDTH as i32 - 1 && y > 0 && y < HEIGHT as i32 - 1;
+                let inside = x > 0 && x < width as i32 - 1 && y > 0 && y < HEIGHT as i32 - 1;
                 for dy in 0..2 {
-                    let to = (2 * row + dy) * WIDTH + 2 * column;
+                    let to = (2 * row + dy) * width + 2 * column;
                     let square = &mut self.screen[to..to + 2];
                     if inside {
-                        let from = (y as usize + dy) * WIDTH + x as usize;
+                        let from = (y as usize + dy) * width + x as usize;
                         square.copy_from_slice(&self.frame[from..from + 2]);
                     } else {
                         square.fill(0);
@@ -299,6 +297,8 @@ impl Spin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::race::buffer::WIDTH;
+    use crate::race::intro::VIEW;
 
     fn palette() -> Palette {
         let mut palette = Palette::BLACK;

@@ -6245,6 +6245,148 @@ fn the_shop_purchases_run_matches_the_committed_manifest() {
     );
 }
 
+/// What a run leaves that must not depend on the races' width: each tick's state of the race
+/// (`Game::race_trace`: the cars, their damage and money, `rand()`'s state), its sound, the
+/// menus' frames after its races, the games it saves and the `dr.cfg`s it writes.
+#[derive(Default)]
+struct Played {
+    states: Vec<(u64, String)>,
+    sound: Vec<i16>,
+    menus: Vec<(u64, String)>,
+    saved: Vec<(usize, Vec<u8>)>,
+    configs: Vec<Vec<u8>>,
+    /// The widths its frames had in the races.
+    race_widths: std::collections::BTreeSet<u32>,
+}
+
+/// Plays the saved game `save` with these keys, the opponents driving, the races `wide`
+/// columns wide.
+fn played(
+    save: &[u8],
+    keys: &[(u64, Key)],
+    held: &[Held],
+    ticks: u64,
+    wide: Option<u32>,
+) -> Played {
+    let assets = Assets::load(&located().validation).unwrap_or_else(|error| panic!("{error}"));
+    let config = assets.menu.default_config.clone();
+    let mut game = Game::with_seed(assets, config, SEED);
+    let mut slots = vec![None; 8];
+    slots[0] = Some(save.to_vec());
+    game.set_saved_games(slots);
+    game.set_wide_race(wide);
+    let mut played = Played::default();
+    for done in 0..ticks {
+        for &(_, key) in keys.iter().filter(|(at, _)| *at == done) {
+            for pressed in [true, false] {
+                game.input(InputEvent::Key { key, pressed });
+            }
+        }
+        for &(at, key, ticks) in held {
+            if at == done || at + ticks == done {
+                game.input(InputEvent::Key {
+                    key,
+                    pressed: at == done,
+                });
+            }
+        }
+        game.tick();
+        game.take_audio(&mut played.sound);
+        played.saved.extend(game.take_saved_game());
+        played.configs.extend(game.take_config());
+        let frame = game.frame();
+        if let Some(state) = game.race_trace() {
+            played.states.push((done, state));
+            played.race_widths.insert(frame.width);
+        } else if !played.states.is_empty() {
+            let mut hasher = Sha256::new();
+            hasher.update(frame.pixels);
+            hasher.update(frame.palette.as_flattened());
+            played.menus.push((done, hex(hasher)));
+        }
+    }
+    played
+}
+
+/// Plays a run in the original's 320 columns, in a 16:9 screen's and in the widest, and checks
+/// that only the races' pictures differ.
+fn check_wide_changes_nothing(save: &[u8], keys: &[(u64, Key)], held: &[Held], ticks: u64) {
+    let original = played(save, keys, held, ticks, None);
+    assert!(original.states.len() > 1_000, "the run has a race");
+    // The race's first frame is still the preview's window.
+    assert_eq!(Vec::from_iter(&original.race_widths), [&640]);
+    for columns in [424, 560] {
+        let wide = played(save, keys, held, ticks, Some(columns));
+        assert_eq!(Vec::from_iter(&wide.race_widths), [&columns, &640]);
+        assert_eq!(
+            wide.states.len(),
+            original.states.len(),
+            "{columns} columns"
+        );
+        for (wide, original) in wide.states.iter().zip(&original.states) {
+            assert_eq!(wide, original, "{columns} columns");
+        }
+        // Not assert_eq!, which would print millions of samples.
+        assert!(
+            wide.sound == original.sound,
+            "the sound at {columns} columns"
+        );
+        assert_eq!(wide.menus, original.menus, "{columns} columns");
+        assert!(
+            wide.saved == original.saved,
+            "saved games at {columns} columns"
+        );
+        assert!(
+            wide.configs == original.configs,
+            "dr.cfg at {columns} columns"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs game data (DEADRALLY_DATA)"]
+fn a_wide_race_against_armed_opponents_is_the_same_race() {
+    // A player who switches widescreen on must get the same race: a wreck, the opponents'
+    // guns, the damage, the results and the money after it, and the next races drawn, from the
+    // same seed and keys.
+    let assets = Assets::load(&located().validation).unwrap_or_else(|error| panic!("{error}"));
+    let save = armed_save(&assets.menu.texts, 99, [1, 0, 0]);
+    check_wide_changes_nothing(&save, &RESULTS_KEYS, &RESULTS_HELD, 7_160);
+}
+
+#[test]
+#[ignore = "needs game data (DEADRALLY_DATA)"]
+fn a_wide_race_with_every_key_pressed_is_the_same_race() {
+    // The status bar slid away and back, the pauses (which draw `rand()`), the help and the
+    // rocket all touch the view's width: none may reach the race.
+    let assets = Assets::load(&located().validation).unwrap_or_else(|error| panic!("{error}"));
+    let save = armed_save(&assets.menu.texts, 37, [4, 1, 1]);
+    let mut held = RACE_KEYS_HELD.to_vec();
+    held.extend([
+        (4_300, Key::Up, 900),
+        (4_420, Key::LeftShift, 200),
+        (4_700, Key::LeftAlt, 7),
+        (4_750, Key::Escape, 7),
+        (4_950, Key::N, 7),
+        (5_200, Key::Tab, 7),
+        (5_400, Key::F1, 7),
+        (5_600, Key::Space, 7),
+        (5_800, Key::Space, 7),
+        (6_000, Key::Escape, 7),
+        (6_200, Key::Y, 7),
+    ]);
+    check_wide_changes_nothing(&save, &RACE_START_KEYS, &held, 6_600);
+}
+
+#[test]
+#[ignore = "needs game data (DEADRALLY_DATA)"]
+fn a_wide_race_in_the_arena_is_the_same_race() {
+    // The Adversary's race, the Arena's laps and its flag at the finish.
+    let assets = Assets::load(&located().validation).unwrap_or_else(|error| panic!("{error}"));
+    let save = leader_save(&assets.menu.texts);
+    check_wide_changes_nothing(&save, &ARENA_KEYS, &ARENA_HELD, 12_200);
+}
+
 /// The saved game `scripts/reference/saved-games.scenario` starts from (the reference run
 /// loads the same file): seed 1's drivers as `initDrivers` sets them up, recomputed here, and
 /// a player part-way through a game.

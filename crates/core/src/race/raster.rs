@@ -3,14 +3,12 @@
 //! at each corner (`sub_43D050`). All three sort the corners by height, follow the edges from
 //! the top corner in f32 steps (one edge through the middle corner, the other straight to the
 //! bottom) and fill each row from the left edge + 0.4 to the right edge + 0.6 rounded down,
-//! rows 1 to 199 only and at most 512 pixels from the left.
+//! rows 1 to 199 only and at most a row of the buffer (512 pixels) from the left.
 
-use super::buffer::{Buffer, LEFT, STRIDE};
+use super::buffer::{Buffer, HEIGHT};
 
 /// The rows triangles fill.
-const ROWS: i32 = 200;
-/// The widest a row is filled, from the view's left edge.
-const ROW_LIMIT: i32 = 512;
+const ROWS: i32 = HEIGHT as i32;
 
 /// MSVC's `_ftol`: towards zero, and 0x80000000 for what does not fit.
 pub(super) fn ftol(value: f64) -> i32 {
@@ -101,22 +99,18 @@ fn walk(corners: [(i32, i32, i32); 3], mut row: impl FnMut(i32, (f32, f32), (f32
     }
 }
 
-/// The buffer offset of column `x` on row `y` of the view.
-fn offset(y: i32, x: i32) -> i64 {
-    i64::from(y) * STRIDE as i64 + i64::from(x) + LEFT as i64
-}
-
 /// Fills a triangle's rows (the two fills that share `sub_43D530`'s shape), `plot` at each
 /// pixel's buffer offset.
 fn fill(buffer: &mut Buffer, points: [(i32, i32); 3], mut plot: impl FnMut(&mut Buffer, i64)) {
+    let layout = buffer.layout();
     walk(points.map(|(x, y)| (x, y, 0)), |y, (a, _), (b, _)| {
         if y <= 0 || y >= ROWS {
             return;
         }
         let (left, right) = if a > b { (b, a) } else { (a, b) };
         let (left, right) = span(left, right);
-        for x in left.max(0)..right.min(ROW_LIMIT) {
-            plot(buffer, offset(y, x));
+        for x in left.max(0)..right.min(layout.stride as i32) {
+            plot(buffer, layout.at(x, y));
         }
     });
 }
@@ -135,6 +129,7 @@ pub(crate) fn flat_triangle(buffer: &mut Buffer, points: [(i32, i32); 3], colour
 /// whose edges meet are left out, and a row cut at the left keeps its left edge's colour
 /// where the cut starts.
 pub(crate) fn shaded_triangle(buffer: &mut Buffer, corners: [(i32, i32, i32); 3]) {
+    let layout = buffer.layout();
     walk(corners, |y, a, b| {
         if y <= 0 || y >= ROWS || a.0 == b.0 {
             return;
@@ -145,8 +140,8 @@ pub(crate) fn shaded_triangle(buffer: &mut Buffer, corners: [(i32, i32, i32); 3]
             / f64::from(right.wrapping_sub(left))) as f32;
         // The original starts a cut row from its left edge's colour less the step times 0.
         let mut colour = f64::from(left_colour) - f64::from(step) * 0.0;
-        for x in left.max(0)..right.min(ROW_LIMIT) {
-            buffer.put(offset(y, x), ftol(colour) as u8);
+        for x in left.max(0)..right.min(layout.stride as i32) {
+            buffer.put(layout.at(x, y), ftol(colour) as u8);
             colour += f64::from(step);
         }
     });

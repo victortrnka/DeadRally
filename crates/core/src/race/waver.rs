@@ -3,9 +3,8 @@
 //! from up to 4 pixels across and 8 down or up, by sine waves running across and down the
 //! view and moving on 3 steps a frame. The HUD left of the view is shown as it is.
 
-use super::buffer::Buffer;
+use super::buffer::{Buffer, HEIGHT as VIEW_HEIGHT};
 use super::raster::ftol;
-use super::{VIEW_HEIGHT, VIEW_WIDTH};
 use crate::trig::sin;
 
 /// The waves' table (`0x4A6854`, filled by 0x4046C0; DeadRally builds it for each race): 3600 sines of steps
@@ -42,7 +41,7 @@ impl Waves {
     }
 }
 
-/// `sub_404730`: the frame in `buffer` onto `screen` (320x200) wavering right of the HUD's
+/// `sub_404730`: the frame in `buffer` onto `screen` (of its size) wavering right of the HUD's
 /// `left` columns, the waves' `phase` (0x456AF4) moved on 3 first.
 pub(crate) fn show(screen: &mut [u8], buffer: &Buffer, waves: &Waves, phase: &mut i32, left: i32) {
     *phase += 3;
@@ -52,10 +51,11 @@ pub(crate) fn show(screen: &mut [u8], buffer: &Buffer, waves: &Waves, phase: &mu
     let p = *phase;
     let row_step = 2 * waves.at(2 * p) + 4000;
     let column_step = 2 * waves.at(p + 125) + 4000;
-    let left_columns = usize::try_from(left).unwrap_or(0).min(VIEW_WIDTH);
+    let width = buffer.layout().width;
+    let left_columns = usize::try_from(left).unwrap_or(0).min(width);
     for y in 0..VIEW_HEIGHT {
         for x in 0..left_columns {
-            screen[y * VIEW_WIDTH + x] = buffer.pixel(x, y);
+            screen[y * width + x] = buffer.pixel(x, y);
         }
     }
     // The rows' wave starts from the phase itself, not the phase in 1/1024ths.
@@ -67,7 +67,7 @@ pub(crate) fn show(screen: &mut [u8], buffer: &Buffer, waves: &Waves, phase: &mu
         }
         let mut down = waves.at(2 * p + row as i32 + 1) << 8;
         let mut k = p + 75;
-        for x in (left..VIEW_WIDTH as i32).step_by(2) {
+        for x in (left..width as i32).step_by(2) {
             k += 1;
             if k >= ROUND {
                 k -= ROUND;
@@ -80,7 +80,7 @@ pub(crate) fn show(screen: &mut [u8], buffer: &Buffer, waves: &Waves, phase: &mu
             }
             let (from_x, from_y) = (x + dx, y + dy);
             let inside = from_x >= left
-                && from_x < VIEW_WIDTH as i32 - 1
+                && from_x < width as i32 - 1
                 && from_y >= 0
                 && from_y < VIEW_HEIGHT as i32 - 1;
             for (oy, ox) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
@@ -89,7 +89,7 @@ pub(crate) fn show(screen: &mut [u8], buffer: &Buffer, waves: &Waves, phase: &mu
                 } else {
                     0
                 };
-                screen[(y + oy) as usize * VIEW_WIDTH + (x + ox) as usize] = pixel;
+                screen[(y + oy) as usize * width + (x + ox) as usize] = pixel;
             }
         }
     }
@@ -98,7 +98,7 @@ pub(crate) fn show(screen: &mut [u8], buffer: &Buffer, waves: &Waves, phase: &mu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::race::buffer::{LEFT, STRIDE};
+    use crate::race::buffer::{LEFT, STRIDE, WIDTH as VIEW_WIDTH};
 
     /// A frame whose every shown pixel says where it is.
     fn frame() -> Buffer {

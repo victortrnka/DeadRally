@@ -4,11 +4,13 @@
 //! Options: `-window` starts windowed (default: borderless fullscreen at the desktop
 //! resolution); `-smooth` starts with the 320x200 screens smoothed; `-nogl` shows the original's
 //! software picture (640x480, at a whole scale) instead of scaling the screens to the desktop;
+//! `-wide` shows the races as wide as the screen's or the window's shape allows when they start
+//! (not with `-nogl`, whose picture is always 640x480);
 //! `-novsync` turns vsync off, for measuring present cost; `-testscene` runs the M0 test scene,
 //! which needs no game data; `--data <dir>` names the game data directory (else
 //! `DEADRALLY_DATA`, else `data_path` in the config file, else the folder the player chooses
 //! in the system's dialog, which the config file then keeps). The config file can also keep
-//! `window`, `smooth`, `nogl` and `vsync`. Alt+Enter toggles fullscreen, F12 toggles the
+//! `window`, `smooth`, `nogl`, `vsync` and `wide`. Alt+Enter toggles fullscreen, F12 toggles the
 //! smoothing, closing the window quits. One stats line per second goes to stdout.
 
 // A player's Windows build opens no console window; a debug build keeps it for the stats.
@@ -22,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use deadrally_core::host::{AudioGate, Pacer, RunStats, letterbox, whole_scale};
+use deadrally_core::host::{AudioGate, Pacer, RunStats, letterbox, race_columns, whole_scale};
 use deadrally_core::{
     AUDIO_CHANNELS, AUDIO_SAMPLE_RATE, Game, InputEvent, PadAxis, WINDOW_HEIGHT, WINDOW_WIDTH,
 };
@@ -50,6 +52,7 @@ struct Options {
     windowed: bool,
     smooth: bool,
     nogl: bool,
+    wide: bool,
     vsync: bool,
     test_scene: bool,
     data: Option<PathBuf>,
@@ -60,6 +63,7 @@ fn parse_options(args: impl IntoIterator<Item = OsString>) -> Result<Options, St
         windowed: false,
         smooth: false,
         nogl: false,
+        wide: false,
         vsync: true,
         test_scene: false,
         data: None,
@@ -70,6 +74,7 @@ fn parse_options(args: impl IntoIterator<Item = OsString>) -> Result<Options, St
             Some("-window") => options.windowed = true,
             Some("-smooth") => options.smooth = true,
             Some("-nogl") => options.nogl = true,
+            Some("-wide") => options.wide = true,
             Some("-novsync") => options.vsync = false,
             Some("-testscene") => options.test_scene = true,
             // macOS's Finder may add its process serial number on a first launch.
@@ -81,8 +86,8 @@ fn parse_options(args: impl IntoIterator<Item = OsString>) -> Result<Options, St
             }
             _ => {
                 return Err(format!(
-                    "unknown option {}; known: -window, -smooth, -nogl, -novsync, -testscene, \
-                     --data <dir>",
+                    "unknown option {}; known: -window, -smooth, -nogl, -wide, -novsync, \
+                     -testscene, --data <dir>",
                     arg.to_string_lossy()
                 ));
             }
@@ -99,9 +104,16 @@ impl Options {
             windowed: self.windowed || config.window.unwrap_or(false),
             smooth: self.smooth || config.smooth.unwrap_or(false),
             nogl: self.nogl || config.nogl.unwrap_or(false),
+            wide: self.wide || config.wide.unwrap_or(false),
             vsync: self.vsync && config.vsync.unwrap_or(true),
             ..self
         }
+    }
+
+    /// Whether races are widescreen: not in `-nogl`'s picture, the original's 640x480 window,
+    /// which has no room for them.
+    fn wide_races(&self) -> bool {
+        self.wide && !self.nogl
     }
 }
 
@@ -199,9 +211,10 @@ fn tell(flag: MessageBoxFlag, title: &str, message: &str) {
 }
 
 /// How a screen `width` pixels wide is filtered when scaled: the original filters its 640x480
-/// screens always (0x43B898) and its 320x200 ones when smoothing is on (0x43B6A2).
+/// screens always (0x43B898) and its 320x200 ones when smoothing is on (0x43B6A2). Widescreen
+/// races, narrower than 640 too, are filtered as the 320x200 screens.
 fn scale_mode(width: u32, smooth: bool) -> ScaleMode {
-    if smooth || width != 320 {
+    if smooth || width >= WINDOW_WIDTH {
         ScaleMode::Linear
     } else {
         ScaleMode::Nearest
@@ -309,6 +322,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         );
     }
     let options = options.with_config(&config);
+    if options.wide && !options.wide_races() {
+        eprintln!("warning: -nogl shows the original's 640x480 picture, so -wide does nothing");
+    }
     sdl3::hint::set("SDL_RENDER_VSYNC", if options.vsync { "1" } else { "0" });
 
     let sdl = sdl3::init()?;
@@ -478,6 +494,11 @@ fn run() -> Result<(), Box<dyn Error>> {
         let now = Instant::now();
         let ticks = pacer.advance(nanos(now - last));
         last = now;
+        if options.wide_races() {
+            // The next race takes the shape the screen has as it starts.
+            let (width, height) = canvas.output_size()?;
+            game.set_wide_race(Some(race_columns(width, height)));
+        }
         for _ in 0..ticks {
             game.tick();
             samples.clear();
@@ -627,6 +648,29 @@ mod tests {
         };
         let options = parse(&["-nogl"]).unwrap().with_config(&off);
         assert!(options.nogl && !options.vsync && !options.windowed);
+    }
+
+    #[test]
+    fn widescreen_races_are_off_unless_asked_for_and_not_in_the_software_picture() {
+        // Off, the race must look as the original's; and -nogl promises its exact picture,
+        // which a player who keeps wide = true in the file must still get.
+        let config = Config {
+            wide: Some(true),
+            ..Config::default()
+        };
+        assert!(!parse(&[]).unwrap().wide_races());
+        assert!(parse(&["-wide"]).unwrap().wide_races());
+        assert!(parse(&[]).unwrap().with_config(&config).wide_races());
+        assert!(!parse(&["-nogl"]).unwrap().with_config(&config).wide_races());
+    }
+
+    #[test]
+    fn widescreen_races_are_smoothed_only_when_asked() {
+        // Their pixels are the 320x200 screens'; blurred always, F12 would do nothing.
+        for columns in [320, 424, 560] {
+            assert_eq!(scale_mode(columns, false), ScaleMode::Nearest);
+            assert_eq!(scale_mode(columns, true), ScaleMode::Linear);
+        }
     }
 
     #[test]

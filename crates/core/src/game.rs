@@ -11,6 +11,8 @@ use crate::{Frame, InputEvent};
 #[derive(Debug)]
 pub struct Game {
     scene: Scene,
+    /// The columns of the widescreen races to come (see [`Game::set_wide_race`]).
+    wide_race: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -42,6 +44,7 @@ impl Game {
     pub fn with_seed(assets: Assets, config: DrCfg, seed: u32) -> Game {
         Game {
             scene: Scene::Startup(Box::new(Startup::new(assets, config, seed))),
+            wide_race: None,
         }
     }
 
@@ -84,6 +87,17 @@ impl Game {
         }
     }
 
+    /// The races that start from now on show `columns` columns of the original's pixels (see
+    /// [`crate::host::race_columns`]) instead of its 320, as frames of their own size and
+    /// aspect; `None`, as at the start, shows them in the original's window. Only the picture
+    /// changes: the same seed and keys give the same race. A race under way keeps its width.
+    pub fn set_wide_race(&mut self, columns: Option<u32>) {
+        self.wide_race = columns;
+        if let Scene::Menu(menu) = &mut self.scene {
+            menu.wide_race = columns;
+        }
+    }
+
     /// A game the player saved since the last call: its slot and the file to write, which
     /// the host keeps out of the game folder.
     pub fn take_saved_game(&mut self) -> Option<(usize, Vec<u8>)> {
@@ -98,6 +112,7 @@ impl Game {
     pub fn test_scene() -> Game {
         Game {
             scene: Scene::Test(Box::new(TestScene::new())),
+            wide_race: None,
         }
     }
 
@@ -121,7 +136,9 @@ impl Game {
         if matches!(&self.scene, Scene::Startup(startup) if startup.finished())
             && let Scene::Startup(startup) = std::mem::replace(&mut self.scene, Scene::Handover)
         {
-            self.scene = Scene::Menu(Box::new(startup.into_menu()));
+            let mut menu = startup.into_menu();
+            menu.wide_race = self.wide_race;
+            self.scene = Scene::Menu(Box::new(menu));
         }
     }
 

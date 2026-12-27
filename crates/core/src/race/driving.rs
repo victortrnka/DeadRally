@@ -245,6 +245,9 @@ pub(super) struct Car {
     pub(super) corners: [[f32; 2]; 7],
     /// Where it shows in the race's buffer this frame (0x4A7D04), the HUD's width included.
     pub(super) screen: [i32; 2],
+    /// How much further right that is than in the original's 4:3 view: none but in a
+    /// widescreen race.
+    pub(super) shift: i32,
     /// Its sprite's direction (0 to 95) and where its sprite is among all the cars'.
     pub(super) direction: i32,
     pub(super) sprite: usize,
@@ -323,6 +326,7 @@ impl Car {
             push: [0.0; 2],
             corners: [[0.0; 2]; 7],
             screen: [0; 2],
+            shift: 0,
             direction: rotation,
             sprite: FRAME * (rotation.max(0) as usize + FRAMES * slot),
             wall: 0,

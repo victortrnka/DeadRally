@@ -9,7 +9,7 @@ use deadrally_gamedata::image::Image;
 
 use crate::campaign::Rand;
 
-use super::buffer::{Buffer, LEFT, STRIDE};
+use super::buffer::{Buffer, HEIGHT};
 use super::driving::Car;
 use super::raster::ftol;
 
@@ -365,6 +365,8 @@ impl PowerUps {
         left: i32,
         between: i32,
     ) {
+        let layout = buffer.layout();
+        let (width, height) = (layout.width as i32, HEIGHT as i32);
         for spot in &mut self.places[..NOTED_AT] {
             if spot.shown <= 0 || money <= 0 {
                 continue;
@@ -372,7 +374,7 @@ impl PowerUps {
             let [x, y] = spot.at;
             let column = x - camera_x + left;
             let row = (spot.shown >> 3) - camera_y + y - 10;
-            if (-18..320).contains(&column) && row >= 0 && row + 6 < 200 {
+            if (-18..width).contains(&column) && row >= 0 && row + 6 < height {
                 let note = match spot.shown_kind {
                     3 => Some(format!("${money}")),
                     5 | 8 => Some(format!("{}%", spot.amount)),
@@ -380,7 +382,7 @@ impl PowerUps {
                     _ => None,
                 };
                 if let Some(note) = note {
-                    let at = i64::from(row) * STRIDE as i64 + i64::from(column) + LEFT as i64;
+                    let at = layout.at(column, row);
                     for (index, c) in note.bytes().enumerate() {
                         let start = 36 * usize::from(c.saturating_sub(32));
                         let glyph = font.get(start..start + 36).unwrap_or(&[]);

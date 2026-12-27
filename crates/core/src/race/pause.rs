@@ -4,16 +4,16 @@
 
 use crate::campaign::Rand;
 
+use super::buffer::{HEIGHT, WIDTH};
+
 /// The box: 204x76 (`GEN-MES.BPK`), lines of text 8 rows apart from row 6 and column 6, and
 /// where it lands on the screen beside no HUD (0x406175).
 const BOX_WIDTH: usize = 204;
 const BOX_HEIGHT: usize = 76;
 const BOX_LEFT: i32 = 57;
 const BOX_TOP: i32 = 64;
-/// The screen, and the rows the box's flight redraws (64 on).
-const WIDTH: usize = 320;
-const PIXELS: usize = WIDTH * 200;
-const BAND: usize = 64 * WIDTH;
+/// The rows the box's flight redraws (64 on).
+const BAND_TOP: usize = 64;
 /// The tiles: 51 columns of 19.
 const TILE: usize = 4;
 const TILES: usize = (BOX_WIDTH / TILE) * (BOX_HEIGHT / TILE);
@@ -23,12 +23,13 @@ const FLIGHT: u8 = 70;
 /// At most 20 tiles start a frame; the flight in is done when 968 have landed.
 const STARTS_A_FRAME: i32 = 20;
 const LANDED: i32 = 968;
-/// Where the tiles start: 196 rows down, at one of 100 random columns below 316.
+/// Where the tiles start: 196 rows down, at one of 100 random columns below 316 (on the
+/// original's 320 columns; a wider screen's lie as much further apart).
 const START_ROW: i32 = 196;
+const START_RANGE: i32 = 316;
 const START_COLUMNS: usize = 100;
 /// The tiles' fall when the box flies apart (0x4A8AA0), 16.16 a frame.
 const GRAVITY: i32 = 0x3333;
-const RIGHT_WALL: i32 = 316 << 16;
 /// The keys that end the pause (scancodes): Enter, the keypad's Enter, Y, N; and F1, which
 /// ends it for the help.
 const ENTER: u8 = 0x1C;
@@ -111,6 +112,8 @@ pub(crate) struct Pause {
     /// Landed this frame (0x479270), frames since the last (0x5034F0).
     landed: i32,
     steps: i32,
+    /// The screen's columns: 320, more in a widescreen race.
+    width: usize,
     /// Where the box lands across: half the HUD's width right of its place beside no HUD.
     left: i32,
     /// Y pressed (0x464F68 from -1 to 1), F1 pressed.
@@ -120,7 +123,8 @@ pub(crate) struct Pause {
 }
 
 impl Pause {
-    /// The pause over `frame` (the race's 320x200), the box `picture` (204x76, its text
+    /// The pause over `frame` (the race's 320x200, or a widescreen
+    /// race's), the box `picture` (204x76, its text
     /// drawn), beside a HUD `left` pixels wide (0x456AA0), up to its first wait: 100 `rand()`
     /// calls for the tiles' starts.
     pub(crate) fn new(
@@ -137,7 +141,10 @@ impl Pause {
             pixels: [0; TILE * TILE],
             age: WAITING,
         };
-        let starts = std::array::from_fn(|_| rand.next() % 316);
+        let width = frame.len() / HEIGHT;
+        // The same draws whatever the width, so that the races after the pause stay the same.
+        let last = (width - TILE) as i32;
+        let starts = std::array::from_fn(|_| rand.next() % START_RANGE * last / START_RANGE);
         let mut pause = Pause {
             background: frame.to_vec(),
             work: frame.to_vec(),
@@ -151,7 +158,8 @@ impl Pause {
             started: 0,
             landed: 0,
             steps: 0,
-            left: BOX_LEFT + (left >> 1),
+            width,
+            left: BOX_LEFT + ((left + (width - WIDTH) as i32) >> 1),
             abort: false,
             help: false,
             phase: Phase::In {
@@ -201,8 +209,9 @@ impl Pause {
         match self.phase {
             Phase::In { done, .. } => {
                 // 0x4066D9: the band shown, the background restored under it, the tiles on.
-                self.shown[BAND..].copy_from_slice(&self.work[BAND..]);
-                self.work[BAND..].copy_from_slice(&self.background[BAND..]);
+                let band = BAND_TOP * self.width;
+                self.shown[band..].copy_from_slice(&self.work[band..]);
+                self.work[band..].copy_from_slice(&self.background[band..]);
                 self.fly_in();
                 if done {
                     self.leave(rand, sounds);
@@ -342,6 +351,7 @@ impl Pause {
     /// sides; the number below the bottom.
     fn fly_away(&mut self) -> i32 {
         let steps = self.steps;
+        let right_wall = ((self.width - TILE) as i32) << 16;
         let mut gone = 0;
         for index in 0..TILES {
             let tile = &mut self.tiles[index];
@@ -357,8 +367,8 @@ impl Pause {
                 tile.x = 0;
                 tile.dx = -tile.dx;
             }
-            if tile.x >= RIGHT_WALL {
-                tile.x = RIGHT_WALL;
+            if tile.x >= right_wall {
+                tile.x = right_wall;
                 tile.dx = -tile.dx;
             }
             if (tile.y.wrapping_add(0x8000) >> 16) > START_ROW {
@@ -377,11 +387,10 @@ impl Pause {
         let x = tile.x.wrapping_add(0x8000) >> 16;
         let y = tile.y.wrapping_add(0x8000) >> 16;
         for (row, line) in tile.pixels.chunks(TILE).enumerate() {
-            let at = (y + row as i32) * WIDTH as i32 + x;
+            let at = (y + row as i32) * self.width as i32 + x;
             for (column, &pixel) in line.iter().enumerate() {
                 if let Some(slot) = usize::try_from(at + column as i32)
                     .ok()
-                    .filter(|&at| at < PIXELS)
                     .and_then(|at| self.work.get_mut(at))
                 {
                     *slot = pixel;
@@ -394,6 +403,8 @@ impl Pause {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PIXELS: usize = WIDTH * HEIGHT;
 
     fn paused(rand: &mut Rand) -> Pause {
         paused_at(rand, 64)
@@ -474,6 +485,38 @@ mod tests {
         assert_eq!(
             &pause.shown[64 * WIDTH + 57..64 * WIDTH + 61],
             &[1, 2, 3, 4]
+        );
+    }
+
+    /// Over a widescreen race the box lands in the middle of the wider view, and the pause
+    /// takes as long and draws the same `rand()` numbers: the race after it goes on as in 4:3.
+    #[test]
+    fn a_wide_pause_lands_in_the_middle_and_draws_the_same_numbers() {
+        let run = |width: usize| {
+            let picture = (0..BOX_WIDTH * BOX_HEIGHT)
+                .map(|i| (i % 7) as u8 + 1)
+                .collect();
+            let mut rand = Rand::new(1);
+            let mut pause = Pause::new(&vec![0; width * HEIGHT], picture, 64, &mut rand).0;
+            let mut sounds = Vec::new();
+            for _ in 0..121 {
+                pause.wait(|_| false, &mut rand, &mut sounds);
+            }
+            let left = (0..width).find(|&x| pause.shown[64 * width + x] != 0);
+            let mut passes = 0;
+            while !matches!(
+                pause.wait(|code| code == NO, &mut rand, &mut sounds),
+                Step::Over(_)
+            ) {
+                passes += 1;
+            }
+            (left, passes, rand, sounds)
+        };
+        let (original, wide) = (run(320), run(424));
+        assert_eq!((original.0, wide.0), (Some(89), Some(89 + 52)));
+        assert_eq!(
+            (original.1, original.2, original.3),
+            (wide.1, wide.2, wide.3)
         );
     }
 

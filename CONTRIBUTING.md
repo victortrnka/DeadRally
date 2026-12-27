@@ -51,7 +51,7 @@ cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-In the game: `-window` starts windowed, `-smooth` and `-nogl` work as the original's (see the README), `-testscene` shows the M0 test scene instead (no game data needed), `--data <dir>` names the data directory; Alt+Enter toggles fullscreen, F12 toggles smoothing.
+In the game: `-window` starts windowed, `-smooth` and `-nogl` work as the original's and `-wide` widens the races (see the README), `-testscene` shows the M0 test scene instead (no game data needed), `--data <dir>` names the data directory; Alt+Enter toggles fullscreen, F12 toggles smoothing.
 
 ## Looking at the pictures
 
@@ -135,7 +135,7 @@ xattr -d com.apple.quarantine deadrally     # macOS only
 | `cargo run --release -p deadrally -- -window` | the game: the original's startup sequence with its sound, then the main menu (`-testscene`: the M0 test scene); `-smooth` and `-nogl` as the original's (spec M7) |
 | `cargo run --release -p deadrally-headless -- dump-assets` | every catalogued image as PNG under `dumps/` (ignored) |
 | `scripts/reference-run.sh scripts/reference/startup.scenario captures/startup` | screenshots of the original under Wine on a virtual display |
-| `target/release/deadrally-headless find captures/startup/*.png` | the ticks of our startup sequence that match each screenshot exactly; `--key-at TICK:KEY` presses keys, `--ticks N` runs on into the menus; `--smooth` smooths our picture as the original's `-smooth` (`reference-run.sh --smooth`); `render --deadrally` plays as DeadRally rather than as the Windows version, for DeadRally's own screens |
+| `target/release/deadrally-headless find captures/startup/*.png` | the ticks of our startup sequence that match each screenshot exactly; `--key-at TICK:KEY` presses keys, `--ticks N` runs on into the menus; `--smooth` smooths our picture as the original's `-smooth` (`reference-run.sh --smooth`); `render --deadrally` plays as DeadRally rather than as the Windows version, for DeadRally's own screens; `render --wide 1920x1080` shows the picture as DeadRally's `-wide` shows it on a screen of that size |
 | `target/release/deadrally-headless render-audio --startup --seconds 100 --out captures/startup.wav` | the startup's sound as the game plays it, the intro and then the menu music; also `--music NAME`, `--effect BANK --number K` |
 | `scripts/reference-run.sh --sound scripts/reference/startup-sound.scenario captures/startup-sound` | the original's sound, recorded from a null sink (nothing reaches the speakers); `--cfg FILE` starts it with another `dr.cfg` |
 | `target/release/deadrally-headless compare-audio captures/startup-sound/sound.wav captures/startup-sound/ours.wav --min-overlap 115` | does our render sound like the recording; PASS or FAIL against spec M1b §5 |

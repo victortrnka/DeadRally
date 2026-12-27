@@ -6,7 +6,7 @@ use deadrally_gamedata::track::TrackInfo;
 
 use crate::campaign::Rand;
 
-use super::buffer::{Buffer, LEFT, STRIDE};
+use super::buffer::{Buffer, HEIGHT};
 use super::driving::Car;
 use super::raster::ftol;
 
@@ -210,10 +210,12 @@ impl Pedestrians {
                 person.facing = down_right;
             }
         }
+        let layout = buffer.layout();
+        let (width, height) = (layout.width as i32, HEIGHT as i32);
         for person in &self.people {
             let (x, y) = (person.x, person.y);
-            let near = x > camera_x - 16 && x < camera_x + 320 && y > camera_y - 16;
-            if !near || y >= camera_y + 200 || x == 0 || y == 0 {
+            let near = x > camera_x - 16 && x < camera_x + width && y > camera_y - 16;
+            if !near || y >= camera_y + height || x == 0 || y == 0 {
                 continue;
             }
             let column = x - camera_x + left;
@@ -221,8 +223,8 @@ impl Pedestrians {
             // Cut at the top (rows skipped) or at the bottom (rows left).
             let (row, skip, rows) = if row < 0 {
                 (0, -row, SIDE as i32 + row)
-            } else if row > 183 {
-                (row, 0, 200 - row)
+            } else if row >= height - SIDE as i32 {
+                (row, 0, height - row)
             } else {
                 (row, 0, SIDE as i32)
             };
@@ -237,7 +239,7 @@ impl Pedestrians {
                 (person.facing + 4 * person.kind) * 3 + person.frame
             };
             let from = usize::try_from(frame).unwrap_or(0) * FRAME + skip as usize * SIDE;
-            let at = i64::from(row) * STRIDE as i64 + i64::from(column) + LEFT as i64;
+            let at = layout.at(column, row);
             let picture = sprites.get(from..).unwrap_or(&[]);
             buffer.draw(picture, SIDE, rows.max(0) as usize, at);
         }

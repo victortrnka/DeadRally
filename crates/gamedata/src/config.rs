@@ -16,6 +16,8 @@ pub struct Config {
     pub smooth: Option<bool>,
     pub nogl: Option<bool>,
     pub vsync: Option<bool>,
+    /// `wide`: DeadRally's widescreen races (`-wide`).
+    pub wide: Option<bool>,
     /// Human-readable notes about keys that were ignored.
     pub warnings: Vec<String>,
 }
@@ -126,7 +128,7 @@ pub fn load_config(path: &Path) -> Result<Option<Config>, ConfigError> {
                     });
                 }
             },
-            key @ ("window" | "smooth" | "nogl" | "vsync") => {
+            key @ ("window" | "smooth" | "nogl" | "vsync" | "wide") => {
                 // A display option is no reason to refuse the file's `data_path`.
                 let Some(on) = value.as_bool() else {
                     config.warnings.push(format!(
@@ -139,6 +141,7 @@ pub fn load_config(path: &Path) -> Result<Option<Config>, ConfigError> {
                     "window" => &mut config.window,
                     "smooth" => &mut config.smooth,
                     "nogl" => &mut config.nogl,
+                    "wide" => &mut config.wide,
                     _ => &mut config.vsync,
                 };
                 *slot = Some(on);

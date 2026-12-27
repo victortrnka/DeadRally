@@ -5,13 +5,12 @@
 
 use super::buffer::Buffer;
 
-/// The pictures' size and count, and where the flag stands in the buffer (0x150: the view's
-/// columns 240 to 319 of row 0).
+/// The pictures' size and count. The flag stands at the view's top right (0x150 in the buffer:
+/// columns 240 to 319 of the original's 320).
 const WIDTH: usize = 80;
 const HEIGHT: usize = 60;
 const PICTURE: usize = WIDTH * HEIGHT;
 const LAST: i32 = 63;
-const AT: i64 = 0x150;
 /// How far right it starts (0x4161F1).
 const SLIDE: i32 = 80;
 
@@ -42,7 +41,9 @@ impl Flag {
         self.slide = if slide <= 0 { 0 } else { slide };
         let start = usize::try_from(self.at.wrapping_add(0x8000) >> 16).unwrap_or(0) * PICTURE;
         let picture = self.pictures.get(start..start + PICTURE).unwrap_or(&[]);
-        buffer.draw_opaque(picture, WIDTH, HEIGHT, AT + i64::from(self.slide));
+        let layout = buffer.layout();
+        let place = layout.at((layout.width - WIDTH) as i32, 0);
+        buffer.draw_opaque(picture, WIDTH, HEIGHT, place + i64::from(self.slide));
         self.at = self.at.wrapping_add(between << 15);
         if (self.at.wrapping_add(0x8000) & !0xFFFF) > LAST << 16 {
             self.at = 0;

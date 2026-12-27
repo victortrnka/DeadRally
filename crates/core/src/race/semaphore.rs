@@ -3,12 +3,12 @@
 //! slides in from the right a pixel a tick; from frame 131 the second stands in its place;
 //! from frame 191 the race starts and the third slides out two pixels a tick.
 
-use super::buffer::{Buffer, LEFT};
+use super::buffer::Buffer;
 
-/// A light's size, where it stands (column 240), and how far right it starts.
+/// A light's size and how far right of its place, at the view's right (column 240 of the
+/// original's 320), it starts.
 const WIDTH: usize = 80;
 const HEIGHT: usize = 60;
-const PLACE: i64 = LEFT as i64 + 240;
 const OUT: i32 = 80;
 /// The frames each light shows from.
 const FIRST: i32 = 10;
@@ -86,7 +86,9 @@ impl Semaphore {
             .pictures
             .get(which * size..(which + 1) * size)
             .unwrap_or(&[]);
-        buffer.draw_opaque(picture, WIDTH, HEIGHT, PLACE + i64::from(x));
+        let layout = buffer.layout();
+        let place = layout.at((layout.width - WIDTH) as i32, 0);
+        buffer.draw_opaque(picture, WIDTH, HEIGHT, place + i64::from(x));
     }
 }
 

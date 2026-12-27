@@ -131,3 +131,16 @@ fn the_chosen_data_folder_is_written_and_the_other_settings_kept() {
     );
     assert_eq!(config.smooth, Some(true));
 }
+
+#[test]
+fn widescreen_races_can_be_switched_on_in_the_file() {
+    // Off unless the player asks: a file without the key leaves it unset.
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(&path, "wide = true\n").unwrap();
+    let config = load_config(&path).unwrap().unwrap();
+    assert_eq!(config.wide, Some(true));
+    assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+    fs::write(&path, "smooth = true\n").unwrap();
+    assert_eq!(load_config(&path).unwrap().unwrap().wide, None);
+}

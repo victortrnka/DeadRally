@@ -7,7 +7,7 @@
 use crate::campaign::Rand;
 use crate::trig::{cos, sin};
 
-use super::buffer::{Buffer, STRIDE};
+use super::buffer::Buffer;
 use super::driving::{BRAKE, Car, MINE, RADIANS};
 use super::raster::{ftol, nearest};
 
@@ -204,6 +204,7 @@ impl Mines {
         left: i32,
         now: u32,
     ) {
+        let layout = buffer.layout();
         let mut index = 0;
         while index < self.count {
             let mine = self.slots[index];
@@ -211,14 +212,13 @@ impl Mines {
                 index += 1;
                 continue;
             }
-            let column = mine.x - camera_x + left;
-            let row = mine.y - camera_y;
-            let shown = column >= 8 && column + 8 < 320 && row >= 8 && row + 8 < 200;
+            let column = mine.x - camera_x + left - 8;
+            let row = mine.y - camera_y - 8;
+            let shown = layout.shows(column, row, BLAST as i32);
             if shown && mine.state != CRATER as i32 {
                 let start = usize::try_from(mine.state).unwrap_or(0) * BLAST * BLAST;
                 let picture = self.blast.get(start..).unwrap_or(&[]);
-                let at = i64::from(row - 8) * STRIDE as i64 + i64::from(column - 8) + 0x60;
-                buffer.draw(picture, BLAST, BLAST, at);
+                buffer.draw(picture, BLAST, BLAST, layout.at(column, row));
             }
             let mine = &mut self.slots[index];
             if now >= mine.time + BLAST_TICKS {

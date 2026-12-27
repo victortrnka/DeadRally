@@ -18,6 +18,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use deadrally_core::host::race_columns;
 use deadrally_core::{
     AUDIO_SAMPLE_RATE, Game, InputEvent, Key, TICK_NANOS, render_effect, render_music,
 };
@@ -35,8 +36,8 @@ const USAGE: &str = "usage:
   deadrally-headless run --ticks N
   deadrally-headless check-data [--data PATH]
   deadrally-headless dump-assets [--data PATH] [--out DIR]
-  deadrally-headless render [--data PATH] --tick T [--key-at T[:KEY[+N]]]... [--smooth] [--cfg DR.CFG] [--deadrally] --out FILE.png
-  deadrally-headless trace [--data PATH] --tick T [--key-at T[:KEY[+N]]]... [--menus] [--cfg DR.CFG]
+  deadrally-headless render [--data PATH] --tick T [--key-at T[:KEY[+N]]]... [--smooth] [--cfg DR.CFG] [--deadrally] [--wide WIDTHxHEIGHT] --out FILE.png
+  deadrally-headless trace [--data PATH] --tick T [--key-at T[:KEY[+N]]]... [--menus] [--cfg DR.CFG] [--wide WIDTHxHEIGHT]
   deadrally-headless compare A.png B.png
   deadrally-headless find [--data PATH] [--key-at T[:KEY[+N]]]... [--sabotage-clock MS] [--no-ai] [--smooth] [--cfg DR.CFG] [--ticks N] SHOT.png...
   deadrally-headless render-audio [--data PATH] --startup [--key-at T[:KEY[+N]]]... [--save SLOT:FILE]... [--no-ai] [--cfg DR.CFG] [--seconds S] --out FILE.wav
@@ -92,6 +93,7 @@ enum Command {
         smooth: bool,
         cfg: Option<PathBuf>,
         deadrally: bool,
+        wide: Option<(u32, u32)>,
         out: PathBuf,
     },
     Compare {
@@ -108,6 +110,7 @@ enum Command {
         still: bool,
         menus: bool,
         cfg: Option<PathBuf>,
+        wide: Option<(u32, u32)>,
     },
     Find {
         data: Option<PathBuf>,
@@ -177,13 +180,14 @@ fn main() -> ExitCode {
             smooth,
             cfg,
             deadrally,
+            wide,
             out,
         } => render(
             data.as_deref(),
             tick,
             &keys,
             (seed, &saves, clock, still),
-            (smooth, cfg.as_deref(), deadrally),
+            (smooth, cfg.as_deref(), deadrally, wide),
             &out,
         )
         .map(|()| ExitCode::SUCCESS),
@@ -198,12 +202,13 @@ fn main() -> ExitCode {
             still,
             menus,
             cfg,
+            wide,
         } => trace(
             data.as_deref(),
             tick,
             &keys,
             (seed, &saves, clock, still),
-            (menus, cfg.as_deref()),
+            (menus, cfg.as_deref(), wide),
         )
         .map(|()| ExitCode::SUCCESS),
         Command::Find {
@@ -274,6 +279,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
             "--sabotage-clock",
             "--out",
             "--cfg",
+            "--wide",
         ],
         "compare" => &[],
         "trace" => &[
@@ -284,6 +290,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
             "--save",
             "--sabotage-clock",
             "--cfg",
+            "--wide",
         ],
         "find" => &[
             "--data",
@@ -322,6 +329,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
     let mut menus = false;
     let mut cfg = None;
     let mut deadrally = false;
+    let mut wide = None;
     let mut files = Vec::new();
     while let Some(arg) = args.next() {
         let name = arg.to_str().unwrap_or_default();
@@ -349,6 +357,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
                 "--data" => data = Some(PathBuf::from(value)),
                 "--out" => out = Some(PathBuf::from(value)),
                 "--cfg" => cfg = Some(PathBuf::from(value)),
+                "--wide" => wide = Some(screen_size(&value.to_string_lossy())?),
                 "--ticks" => ticks = Some(number()?),
                 "--tick" => tick = Some(number()?),
                 "--key-at" => keys.push(press(&value.to_string_lossy())?),
@@ -390,6 +399,10 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
             return Err(format!("unexpected argument: {}", arg.to_string_lossy()));
         }
     }
+    if wide.is_some() && smooth {
+        // The frontend's smoothing there is the GPU's, which this picture could not show.
+        return Err("--wide shows the picture unsmoothed: leave --smooth out".into());
+    }
     match command {
         "run" => Ok(Command::Run {
             ticks: ticks.ok_or("run needs --ticks N")?,
@@ -410,6 +423,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
             smooth,
             cfg: cfg.clone(),
             deadrally,
+            wide,
             out: out.ok_or("render needs --out FILE.png")?,
         }),
         "trace" => Ok(Command::Trace {
@@ -422,6 +436,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
             still,
             menus,
             cfg: cfg.clone(),
+            wide,
         }),
         "compare" => match <[PathBuf; 2]>::try_from(files) {
             Ok([a, b]) => Ok(Command::Compare { a, b }),
@@ -612,6 +627,15 @@ const KEY_NAMES: [(&str, Key); 22] = [
     ("w", Key::W),
 ];
 
+/// Parses `--wide`'s `1920x1080`: the screen the widescreen races are for.
+fn screen_size(text: &str) -> Result<(u32, u32), String> {
+    let size = |part: &str| part.parse::<u32>().ok().filter(|&size| size > 0);
+    text.split_once('x')
+        .and_then(|(width, height)| Some((size(width)?, size(height)?)))
+        .filter(|&(width, height)| width <= 8192 && height <= 8192)
+        .ok_or(format!("--wide takes WIDTHxHEIGHT, as 1920x1080: {text}"))
+}
+
 /// The saved games given with `--save`, slot by slot.
 fn read_saves(saves: &[(usize, PathBuf)]) -> Result<Vec<Option<Vec<u8>>>, String> {
     let mut slots = vec![None; save_game::SLOTS];
@@ -729,13 +753,17 @@ fn render(
     tick: u64,
     keys: &[Press],
     start: Start,
-    (smooth, cfg, deadrally): (bool, Option<&Path>, bool),
+    (smooth, cfg, deadrally, wide): (bool, Option<&Path>, bool, Option<(u32, u32)>),
     out: &Path,
 ) -> Result<(), String> {
     let located = locate_data(data)?;
     let mut game = started(&located, start, cfg, !deadrally)?;
+    game.set_wide_race(wide.map(|(width, height)| race_columns(width, height)));
     play(&mut game, tick, keys, |_, _| {});
-    window::present(&game.frame(), smooth)?.write_png(out)
+    match wide {
+        Some(screen) => window::on_screen(&game.frame(), screen).write_png(out),
+        None => window::present(&game.frame(), smooth)?.write_png(out),
+    }
 }
 
 /// The race's state after every tick up to `tick` (`tick race-frame | car | ...`), to compare
@@ -747,10 +775,11 @@ fn trace(
     tick: u64,
     keys: &[Press],
     start: Start,
-    (menus, cfg): (bool, Option<&Path>),
+    (menus, cfg, wide): (bool, Option<&Path>, Option<(u32, u32)>),
 ) -> Result<(), String> {
     let located = locate_data(data)?;
     let mut game = started(&located, start, cfg, true)?;
+    game.set_wide_race(wide.map(|(width, height)| race_columns(width, height)));
     let mut last = None;
     play(&mut game, tick, keys, |done, game| {
         if menus {
@@ -1190,9 +1219,40 @@ mod tests {
                 smooth: false,
                 cfg: None,
                 deadrally: false,
+                wide: None,
                 out: PathBuf::from("a.png")
             })
         );
+        // A widescreen race is checked by eye on the screen it is for.
+        assert!(matches!(
+            parse(&args(&[
+                "render",
+                "--tick",
+                "5",
+                "--wide",
+                "1920x1080",
+                "--out",
+                "a.png"
+            ])),
+            Ok(Command::Render {
+                wide: Some((1920, 1080)),
+                ..
+            })
+        ));
+        let both = [
+            "render",
+            "--tick",
+            "5",
+            "--wide",
+            "1920x1080",
+            "--smooth",
+            "--out",
+            "a.png",
+        ];
+        assert!(parse(&args(&both)).is_err(), "--smooth would be ignored");
+        for bad in ["1920", "0x1080", "1920x", "99999x1080"] {
+            assert!(screen_size(bad).is_err(), "{bad}");
+        }
         // DeadRally's own screens, which the Windows version's runs never show, are checked
         // by eye with --deadrally; the commands compared with the original refuse it.
         assert!(matches!(

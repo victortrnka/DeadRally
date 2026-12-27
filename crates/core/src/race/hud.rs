@@ -6,7 +6,7 @@ use deadrally_gamedata::bpa::Archive;
 use deadrally_gamedata::bpk;
 use deadrally_gamedata::race::RaceError;
 
-use super::buffer::{Buffer, LEFT, STRIDE};
+use super::buffer::Buffer;
 
 /// The speed gauge's 162 marks (`sub_4022A0` 0x4022A0: degrees 11 to 172 on a circle of 26
 /// across and 25 high, rounded as it rounds them in doubles).
@@ -270,9 +270,13 @@ pub(crate) fn draw(
     player: &Player,
     laps: i32,
 ) {
-    let base = left + 32;
+    // The original's plain offsets, `left` further right.
+    let layout = buffer.layout();
+    let stride = layout.stride as i64;
+    let at = |offset: i64| left + layout.original(offset);
+    let board_at = |offset: i64, index: usize| at(offset + 0x4000 * index as i64);
     for (row, line) in images.boards.chunks(64).take(201).enumerate() {
-        buffer.copy(base + (row * STRIDE) as i64, line);
+        buffer.copy(at(32) + row as i64 * stride, line);
     }
     let digit = |n: i32| {
         let start = 80 * n.clamp(0, 10) as usize;
@@ -280,36 +284,30 @@ pub(crate) fn draw(
     };
     for (index, board) in boards.iter().enumerate() {
         if board.finished {
-            let at = base - 32 + 39972 + 0x4000 * index as i64;
-            buffer.draw(&images.flag, 22, 28, at);
+            buffer.draw(&images.flag, 22, 28, board_at(39972, index));
         }
     }
     // 0x4143AE: the boards of the places without a car (the Arena's two) hatched black, every
     // other pixel, a pixel on in every other row.
     let empty = (boards.len().max(1) - 1) * BOARD_ROWS..EMPTY_BOARDS_END;
     for row in empty {
-        let at = left + EMPTY_BOARDS + (row * STRIDE) as i64;
+        let line = at(EMPTY_BOARDS) + row as i64 * stride;
         for column in (row % 2..BOARD_WIDTH).step_by(2) {
-            buffer.put(at + column as i64, 0);
+            buffer.put(line + column as i64, 0);
         }
     }
-    buffer.draw(digit(laps), 8, 10, left + 46133);
+    buffer.draw(digit(laps), 8, 10, at(46133));
     for index in 1..boards.len() {
-        buffer.draw(digit(laps), 8, 10, left + 46138 + 0x4000 * index as i64);
+        buffer.draw(digit(laps), 8, 10, board_at(46138, index));
     }
-    buffer.draw(digit(boards[0].lap), 8, 10, left + 46114);
+    buffer.draw(digit(boards[0].lap), 8, 10, at(46114));
     for (index, board) in boards.iter().enumerate().skip(1) {
-        buffer.draw(
-            digit(board.lap),
-            8,
-            10,
-            left + 46116 + 0x4000 * index as i64,
-        );
+        buffer.draw(digit(board.lap), 8, 10, board_at(46116, index));
     }
     for (index, board) in boards.iter().enumerate().skip(1) {
         let full = 64.0 - (f64::from(board.damage_bar) * 0.0009765625).ceil() * 0.6369426751592356;
         let width = full as u8 as i64;
-        let at = [53344i64, 69728, 86112][index - 1];
+        let end = at([53344i64, 69728, 86112][index - 1]);
         for row in 0..9 {
             // Past full damage (only from a damaged save) the slider starts before its
             // picture, which the original reads garbage from; that part is left out here.
@@ -318,7 +316,7 @@ pub(crate) fn draw(
                 .ok()
                 .and_then(|from| images.slider.get(from..from + width as usize))
                 .unwrap_or(&[]);
-            buffer.copy(left + at - width + STRIDE as i64 * row, line);
+            buffer.copy(end - width + stride * row, line);
         }
     }
     let text = |buffer: &mut Buffer, at: i64, name: &[u8]| {
@@ -328,16 +326,16 @@ pub(crate) fn draw(
             buffer.draw(glyph, 6, 6, at + 6 * index as i64);
         }
     };
-    text(buffer, left + 1059, &boards[0].name);
+    text(buffer, at(1059), &boards[0].name);
     for (index, board) in boards.iter().enumerate().skip(1) {
-        text(buffer, left + 37923 + 0x4000 * index as i64, &board.name);
+        text(buffer, board_at(37923, index), &board.name);
     }
     let own = boards[0].medal * 1024;
     buffer.draw_opaque(
         images.own_place.get(own..own + 1024).unwrap_or(&[]),
         32,
         32,
-        left + 36928,
+        at(36928),
     );
     for (index, board) in boards.iter().enumerate().skip(1) {
         let start = board.medal * 576;
@@ -345,7 +343,7 @@ pub(crate) fn draw(
             images.other_place.get(start..start + 576).unwrap_or(&[]),
             24,
             24,
-            left + 41032 + 0x4000 * index as i64,
+            board_at(41032, index),
         );
     }
     // `_ftol` gives 0x80000000 for a speed over no engine, and 1 less it wraps as an int.
@@ -357,26 +355,32 @@ pub(crate) fn draw(
     };
     for mark in first.max(0) as usize..162 {
         let (x, y) = (GAUGE_X[mark], GAUGE_Y[mark]);
-        buffer.slant(left + 32 + ((y as i64) << 9) + x as i64, x, 32, 33 - y, 0);
+        buffer.slant(
+            at(32) + i64::from(y) * stride + i64::from(x),
+            x,
+            32,
+            33 - y,
+            0,
+        );
     }
     if player.weapons {
-        weapons_bar(buffer, images, player, (left + 24100, left + 21024));
+        weapons_bar(buffer, images, player, (at(24100), at(21024)));
     } else {
-        time(buffer, &images.small_font, player.time, left + 0x583B);
+        time(buffer, &images.small_font, player.time, at(0x583B));
     }
-    turbo_bar(buffer, player.turbo_bar, left + 17444);
-    damage_number(buffer, images, boards[0].damage_bar, left + 36398);
+    turbo_bar(buffer, player.turbo_bar, at(17444));
+    damage_number(buffer, images, boards[0].damage_bar, at(36398));
     let level = ((f64::from(boards[0].damage_bar) * 0.000048828125).ceil() as i64).max(0);
     let start = (6720 - 1344 * level).max(0) as usize;
     buffer.draw_opaque(
         images.damage.get(start..start + 1344).unwrap_or(&[]),
         64,
         21,
-        left + 25632,
+        at(25632),
     );
     for (index, board) in boards.iter().enumerate() {
         if board.damage_bar <= 0 {
-            buffer.draw(&images.wreck, 64, 32, left + 36896 + 0x4000 * index as i64);
+            buffer.draw(&images.wreck, 64, 32, board_at(36896, index));
         }
     }
 }
@@ -390,14 +394,16 @@ pub(crate) fn draw_small(
     player: &Player,
     damage_bar: i32,
 ) {
-    buffer.draw(&images.small_board, 64, 32, LEFT as i64);
-    turbo_bar(buffer, player.turbo_bar, 0xE64);
+    let layout = buffer.layout();
+    let at = |offset: i64| layout.original(offset);
+    buffer.draw(&images.small_board, 64, 32, layout.at(0, 0));
+    turbo_bar(buffer, player.turbo_bar, at(0xE64));
     if player.weapons {
-        weapons_bar(buffer, images, player, (0x2664, 0x1A60));
+        weapons_bar(buffer, images, player, (at(0x2664), at(0x1A60)));
     } else {
-        time(buffer, &images.small_font, player.time, 0x207B);
+        time(buffer, &images.small_font, player.time, at(0x207B));
     }
-    damage_number(buffer, images, damage_bar, 0x2C90);
+    damage_number(buffer, images, damage_bar, at(0x2C90));
 }
 
 /// `drawTurboBar_43B3A0` over the turbo bar from `at`: its used part, 58 pixels long full,
