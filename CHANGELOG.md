@@ -13,6 +13,7 @@
 - The personal best's pages show the circuit's snapshot between the arrows, as the records do, over the whole screen.
 - The Arena's snapshot is made of its own track, at its start line, and its name lettered as the circuits' names are.
 - A title font of "TRACK RECORDS"'s own letters, the rest drawn in their style, for the personal best's title.
+- The game no longer freezes at the sign-up when every driver with a car for one of the races is already in the others, about one new game in 670: a driver with another car takes the last place.
 
 ## 1.0.0 (2026-10-10)
 
